@@ -1,19 +1,21 @@
 /*
  * Dreo Card
- * Lovelace card for Dreo fans and air circulators connected through one of the
- * two Dreo integrations (dreo-team/hass-dreoverse or JeffSteinbok/hass-dreo):
- * power, speed, preset mode, oscillation, light, timer and settings. Fans that
- * can aim get their range on two scales, seen from above and from the side, set
- * by dragging. Finds the entities of the device by the end of their unique_id,
- * shows only what the model can do and takes colors and fonts only from the Home
- * Assistant theme.
+ * Two Lovelace cards for Dreo devices connected through one of the two Dreo
+ * integrations (dreo-team/hass-dreoverse or JeffSteinbok/hass-dreo).
+ * dreo-card, for fans and air circulators: power, speed, preset mode, oscillation,
+ * light, timer and settings. Fans that can aim get their range on two scales, seen
+ * from above and from the side, set by dragging.
+ * dreo-humidifier-card: humidity and target on a picture of the device, mode, mist,
+ * light, timer, care and settings.
+ * Both find the entities of the device by the end of their unique_id, show only what
+ * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.1.0";
+const CARD_VERSION = "0.2.0";
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
-const ROLES = {
+const FAN_ROLES = {
   mode: ["select", ["oscillation_direction"]],
   left: ["number", ["fan_oscrange_left", "fan_osc_range_left", "fan_oscrange_horizontal_left", "fan_osc_range_horizontal_left", "horizontal_oscillation_angle_left", "horizontal_osc_angle_left"]],
   right: ["number", ["fan_oscrange_right", "fan_osc_range_right", "fan_oscrange_horizontal_right", "fan_osc_range_horizontal_right", "horizontal_oscillation_angle_right", "horizontal_osc_angle_right"]],
@@ -22,9 +24,29 @@ const ROLES = {
   angle_h: ["number", ["fan_angle_horizontal", "horizontal_angle"]],
   angle_v: ["number", ["fan_angle_vertical", "vertical_angle"]],
   light: ["light", ["rgb_light", "light"]],
-  tempo: ["select", ["rgb_speed"]],
+  tempo: ["select", ["rgb_speed", "rgb_effect_speed"]],
   swing_h: ["switch", ["horizontally_oscillating", "horizontal_oscillation"]],
   swing_v: ["switch", ["vertically_oscillating", "vertical_oscillation"]],
+  timer_on: ["number", ["timer_on"]],
+  timer_off: ["number", ["timer_off"]],
+};
+
+const HUMIDIFIER_ROLES = {
+  mist: ["number", ["fog_level"]],
+  sleep: ["number", ["sleep_target_humidity"]],
+  low: ["number", ["ambient_light_threshold_low", "rgb_threshold_low"]],
+  high: ["number", ["ambient_light_threshold_high", "rgb_threshold_high"]],
+  light: ["light", ["ambient_light", "rgb_light", "light"]],
+  shade: ["select", ["ambient_light_mode"]],
+  warm: ["switch", ["warm_mist"]],
+  humidity: ["sensor", ["humidity"]],
+  empty: ["binary_sensor", ["water_empty"]],
+  tank: ["sensor", ["water_level_percent"]],
+  reached: ["sensor", ["target_humidity_reached"]],
+  filter: ["sensor", ["filter_life"]],
+  filter_on: ["sensor", ["filter_active"]],
+  used: ["sensor", ["use_since_cleaning_hm"]],
+  reset: ["button", ["reset_filter"]],
   timer_on: ["number", ["timer_on"]],
   timer_off: ["number", ["timer_off"]],
 };
@@ -35,6 +57,7 @@ const SWITCHES = {
   display: ["led_switch", "display_auto_off"],
   screen: ["display_light"],
   sound: ["mute_switch", "panel_sound"],
+  schedule: ["schedule"],
 };
 
 // The two scales. `lo`/`hi` are the limits of the range, `angle` the fixed
@@ -49,18 +72,12 @@ const AXES = {
 const AXIS_OF = {};
 for (const [name, a] of Object.entries(AXES)) for (const role of [a.lo, a.hi, a.angle]) AXIS_OF[role] = name;
 
-// Parts that can be hidden in the config.
-const PARTS = ["head", "name", "power", "speed", "preset", "modes", "scales", "light", "timer", "settings"];
-
-// Sections that fold, and those open at first unless the config says otherwise.
-const FOLDS = ["angles", "timer", "settings"];
-const OPEN = ["angles"];
-
 // Bits of supported_features of a fan entity.
 const CAN = { speed: 1, swing: 2, preset: 8 };
 
 // What can be set only while the light is on.
-const LIGHT = ["bright", "hue", "effect", "tempo"];
+const LIGHT = ["bright", "hue", "effect", "tempo", "glow", "shade"];
+const MAX_BLOCKS = 12; // a bar with more levels than this is plain
 const WHITE_BELOW = 15; // percent of saturation up to which a color counts as white
 
 const TIMES = [0, 60, 120, 240, 480]; // minutes to choose from for the timer
@@ -72,11 +89,8 @@ const SPEEDS = {
   "DR-HPF004S": 9, "DR-HPF005S": 10, "DR-HPF007S": 10, "DR-HPF008S": 9, "DR-HPF010S": 8,
 };
 
-const PRESET_ICONS = { normal: "fan", natural: "leaf", sleep: "weather-night", auto: "fan-auto", turbo: "weather-windy", custom: "tune" };
-
 // Used while an entity does not tell its limits.
 const BOUNDS = { left: [-60, 30], right: [-30, 60], up: [0, 90], down: [-30, 60], angle_h: [-60, 60], angle_v: [-30, 90] };
-const STEP = 5;
 const MIN_SPAN = 30; // the fan needs this much between two limits
 
 // Oscillation modes are spelled "both" or "Both" depending on the model.
@@ -84,6 +98,14 @@ const MODES = { fixed: [], horizontal: ["h"], vertical: ["v"], both: ["h", "v"] 
 
 const OFF = ["unavailable", "unknown", undefined, null, ""];
 const R0 = 34; // inner radius of the scales
+
+const GLOW = { low: 127, high: 255 }; // brightness of a light with just two levels
+const LIGHT_GAP = 5; // the integration refuses limits of the light that are closer
+const ASK_MS = 5000; // how long "Sure?" stays
+// The humidifier as a picture: the strip on its front that serves as the scale, and its mist.
+const STRIP = { x: 57, w: 44, top: 108, bottom: 242 };
+const stripY = (percent) => STRIP.bottom - ((STRIP.bottom - STRIP.top) * percent) / 100;
+const FOG = ["M117,37 c-10,-10 10,-17 0,-29", "M97,40 c-10,-9 8,-15 -3,-26", "M137,40 c10,-9 -8,-15 3,-26"];
 
 // Both integrations write an angle together with the others they know at that
 // moment, so a second write too early would undo the first. hass-dreo shows a new
@@ -100,8 +122,8 @@ const ERROR_MS = 30000; // how long a message stays
 
 const TEXT = {
   en: {
-    name: "Fan",
-    no_device: "No Dreo fan found.",
+    fan: "Fan",
+    no_fan: "No Dreo fan found.",
     from_above: "From above",
     from_side: "From the side",
     m_fixed: "Fixed",
@@ -143,7 +165,7 @@ const TEXT = {
     limit_down: "Lower limit",
     limit_angle_h: "Horizontal direction",
     limit_angle_v: "Vertical direction",
-    not_taken: "The fan did not take the change.",
+    not_taken: "The device did not take the change.",
     error: "Failed: {msg}",
     ed_name: "Name",
     ed_device_id: "Device",
@@ -175,6 +197,8 @@ const TEXT = {
     w_display: "Display turns off by itself",
     w_sound: "Button sounds",
     w_screen: "Display",
+    w_schedule: "Schedule",
+    w_warm: "Warm mist",
     timer: "Timer",
     timer_none: "Off",
     timer_after_on: "on after {t}",
@@ -187,10 +211,52 @@ const TEXT = {
     ed_hide_timer: "Timer",
     ed_hide_settings: "Settings",
     angles: "Angles",
+    humidifier: "Humidifier",
+    no_humidifier: "No Dreo humidifier found.",
+    p_manual: "Manual",
+    humidifies: "Humidifying",
+    reached: "Target reached",
+    empty: "Tank empty",
+    refill: "Refill water",
+    water_ok: "Enough water",
+    tank: "Tank {n} %",
+    humidity: "Humidity",
+    target: "Target",
+    up_to: "up to {n} %",
+    less: "Lower target",
+    more: "Higher target",
+    mist: "Mist",
+    mist_level: "mist level {n}",
+    warm_mist: "warm mist",
+    glow: "Brightness",
+    g_low: "Dim",
+    g_high: "Bright",
+    shade: "Light color",
+    a_humidity: "By humidity",
+    a_color: "One color",
+    shows_humidity: "The color changes with the humidity",
+    below: "dry below {n} %",
+    above: "humid above {n} %",
+    limit_target: "Target humidity",
+    limit_low: "Dry below",
+    limit_high: "Humid above",
+    care: "Care",
+    filter: "Filter",
+    not_in_use: "not in use",
+    reset: "Reset",
+    sure: "Sure?",
+    since_cleaning: "In use since cleaning",
+    ed_humidity: "Show humidity as",
+    ed_humidity_picture: "Picture of the device",
+    ed_humidity_slider: "Slider",
+    ed_hide_humidity: "Humidity",
+    ed_hide_target: "Target and mist level",
+    ed_hide_water: "Water level",
+    ed_hide_care: "Care",
   },
   de: {
-    name: "Ventilator",
-    no_device: "Kein Dreo-Ventilator gefunden.",
+    fan: "Ventilator",
+    no_fan: "Kein Dreo-Ventilator gefunden.",
     from_above: "Von oben",
     from_side: "Von der Seite",
     m_fixed: "Fest",
@@ -232,7 +298,7 @@ const TEXT = {
     limit_down: "Untere Grenze",
     limit_angle_h: "Richtung horizontal",
     limit_angle_v: "Richtung vertikal",
-    not_taken: "Der Lüfter hat die Änderung nicht übernommen.",
+    not_taken: "Das Gerät hat die Änderung nicht übernommen.",
     error: "Fehlgeschlagen: {msg}",
     ed_name: "Name",
     ed_device_id: "Gerät",
@@ -264,6 +330,8 @@ const TEXT = {
     w_display: "Display schaltet sich ab",
     w_sound: "Tastentöne",
     w_screen: "Display",
+    w_schedule: "Zeitplan",
+    w_warm: "Warmer Nebel",
     timer: "Timer",
     timer_none: "Aus",
     timer_after_on: "an nach {t}",
@@ -276,6 +344,48 @@ const TEXT = {
     ed_hide_timer: "Timer",
     ed_hide_settings: "Einstellungen",
     angles: "Winkel",
+    humidifier: "Luftbefeuchter",
+    no_humidifier: "Kein Dreo-Luftbefeuchter gefunden.",
+    p_manual: "Manuell",
+    humidifies: "Befeuchtet",
+    reached: "Ziel erreicht",
+    empty: "Tank leer",
+    refill: "Wasser nachfüllen",
+    water_ok: "Genug Wasser",
+    tank: "Tank {n} %",
+    humidity: "Luftfeuchte",
+    target: "Ziel",
+    up_to: "bis {n} %",
+    less: "Ziel senken",
+    more: "Ziel erhöhen",
+    mist: "Nebel",
+    mist_level: "Nebelstufe {n}",
+    warm_mist: "warmer Nebel",
+    glow: "Helligkeit",
+    g_low: "Schwach",
+    g_high: "Hell",
+    shade: "Lichtfarbe",
+    a_humidity: "Nach Feuchte",
+    a_color: "Eine Farbe",
+    shows_humidity: "Die Farbe wechselt mit der Luftfeuchte",
+    below: "trocken unter {n} %",
+    above: "feucht über {n} %",
+    limit_target: "Ziel-Luftfeuchte",
+    limit_low: "Trocken unter",
+    limit_high: "Feucht über",
+    care: "Pflege",
+    filter: "Filter",
+    not_in_use: "nicht in Benutzung",
+    reset: "Zurücksetzen",
+    sure: "Wirklich?",
+    since_cleaning: "Betrieb seit Reinigung",
+    ed_humidity: "Luftfeuchte anzeigen als",
+    ed_humidity_picture: "Bild des Geräts",
+    ed_humidity_slider: "Regler",
+    ed_hide_humidity: "Luftfeuchte",
+    ed_hide_target: "Ziel und Nebelstufe",
+    ed_hide_water: "Wasserstand",
+    ed_hide_care: "Pflege",
   },
 };
 
@@ -319,7 +429,24 @@ const arcPath = (a, r, from, to) => `M${xy(point(a, r, to))} A${r},${r} 0 0 1 ${
 const sectorPath = (a, from, to) =>
   `${arcPath(a, a.r, from, to)} L${xy(point(a, R0, from))} A${R0},${R0} 0 0 0 ${xy(point(a, R0, to))} Z`;
 
-class DreoCard extends HTMLElement {
+// What every card shares: finding the entities, sending changes and the common parts.
+// Each card says what kind of device it is for:
+//   TYPE     domain of its main entity
+//   ROLES    where its other entities are
+//   PARTS    what can be hidden in the config
+//   FOLDS    sections that fold, OPEN those open at first unless the config says otherwise
+//   WATCH    attributes of the main entity the card draws from
+//   RUNNING  what can be set only while the device is on: anything else would switch it on
+//   KEEPS    changes that stay on the card until reported, whatever else is chosen meanwhile
+//   LIVE     roles of readings that change by themselves: painted in, without a redraw
+//   LOOK     the option for how the main part looks, and its values, the default first
+//   STEP     step of a handle whose entity does not tell
+//   ICONS    icon per preset mode
+class DreoBase extends HTMLElement {
+  static KEEPS = [];
+  static LIVE = [];
+  static SWITCHES = []; // roles that sit with the settings
+
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -327,22 +454,15 @@ class DreoCard extends HTMLElement {
     this._error = "";
     this._uids = null; // entity_id → unique_id, once read from the registry
     this._registry = null; // hass.entities the unique_ids were read for
-    this._pending = {}; // role → { value, ready, sent, tries }: changes on their way to the fan
-    this._calls = {}; // power, speed, preset, swing → { value, … }: calls to the fan entity on their way
-    this._drag = null; // { role, value, … } while a handle or the speed is being dragged
-    this._lastSent = 0;
+    this._calls = {}; // role → { value, … }: changes on their way to the device
+    this._drag = null; // { role, value, … } while a handle or a bar is being dragged
 
     const root = this.shadowRoot;
+    root.innerHTML = `<style>${this._css()}</style><div></div>`;
+    this._box = root.lastElementChild;
     root.addEventListener("click", (e) => {
-      const { mode, power, fold, switch: name, to, ...rest } = e.target.closest("button")?.dataset || {};
-      if (fold) {
-        this._open[fold] = !this._open[fold];
-        this._refresh();
-      } else if (mode) this._chooseMode(mode);
-      else if (power) this._choose("power", power);
-      else if (name) this._choose(name, to);
-      else if (rest.timer) this._choose(this._timerRole, Number(rest.timer));
-      else for (const role of ["preset", "swing", "effect", "tempo", "hue"]) if (rest[role]) this._choose(role, rest[role]);
+      const data = e.target.closest("button")?.dataset;
+      if (data) this._click(data);
     });
     // A drag on a handle belongs to the card alone: the page must not scroll and
     // a pop-up around the card must not take it as its swipe to close.
@@ -364,26 +484,30 @@ class DreoCard extends HTMLElement {
     root.addEventListener("keydown", (e) => this._key(e));
   }
 
-  // ---- Lovelace API ----------------------------------------------------------
+  _click({ power, fold, switch: name, to, timer, ...rest }) {
+    if (fold) {
+      this._open[fold] = !this._open[fold];
+      this._refresh();
+    } else if (power) this._choose("power", power);
+    else if (name) this._choose(name, to);
+    else if (timer) this._choose(this._timerRole, Number(timer));
+    else for (const [role, value] of Object.entries(rest)) this._choose(role, value);
+  }
+
+  // ---- Lovelace API ------------------------------------------------------------
 
   static getConfigForm() {
+    const list = (values, prefix) => ({
+      select: { multiple: true, mode: "list", options: values.map((v) => ({ value: v, label: uiText(prefix + v) })) },
+    });
+    const [look, ...looks] = this.LOOK;
     return {
       schema: [
-        { name: "device_id", selector: { device: { filter: { integration: "dreo" }, entity: { domain: "fan" } } } },
+        { name: "device_id", selector: { device: { filter: { integration: "dreo" }, entity: { domain: this.TYPE } } } },
         { name: "name", selector: { text: {} } },
-        {
-          name: "hide",
-          selector: { select: { multiple: true, mode: "list", options: PARTS.map((p) => ({ value: p, label: uiText(`ed_hide_${p}`) })) } },
-        },
-        {
-          name: "angles",
-          selector: { select: { mode: "dropdown", options: ["scale", "slider"].map((v) => ({ value: v, label: uiText(`ed_angles_${v}`) })) } },
-        },
-        {
-          name: "open",
-          selector: { select: { multiple: true, mode: "list", options: FOLDS.map((f) => ({ value: f, label: uiText(f) })) } },
-        },
-        { name: "speeds", selector: { number: { min: 1, max: 100, mode: "box" } } },
+        { name: "hide", selector: list(this.PARTS, "ed_hide_") },
+        { name: look, selector: { select: { mode: "dropdown", options: looks.map((v) => ({ value: v, label: uiText(`ed_${look}_${v}`) })) } } },
+        { name: "open", selector: list(this.FOLDS, "") },
       ],
       computeLabel: (schema) => uiText(`ed_${schema.name}`),
     };
@@ -391,7 +515,8 @@ class DreoCard extends HTMLElement {
 
   // Written out, so that the editor shows what a new card starts with.
   static getStubConfig() {
-    return { angles: "scale", open: [...OPEN] };
+    const [look, first] = this.LOOK;
+    return { [look]: first, open: [...this.OPEN] };
   }
 
   getCardSize() {
@@ -404,19 +529,23 @@ class DreoCard extends HTMLElement {
 
   setConfig(config) {
     if (this._config && this._config.device_id !== config.device_id) {
-      // what was meant for one fan must not reach the other
-      this._pending = {};
-      this._calls = {};
+      // what was meant for one device must not reach the other
+      this._forget();
       this._drag = null;
       this._error = "";
     }
     // folded or not is up to the user until the page is loaded again
     if (!this._config || String(this._config.open) !== String(config.open)) {
+      const { FOLDS, OPEN } = this.constructor;
       this._open = Object.fromEntries(FOLDS.map((f) => [f, (config.open || OPEN).includes(f)]));
     }
     this._config = { ...config };
     this._sig = null;
     if (this._hass) this._update();
+  }
+
+  _forget() {
+    this._calls = {};
   }
 
   set hass(hass) {
@@ -445,11 +574,11 @@ class DreoCard extends HTMLElement {
     return (table[key] ?? TEXT.en[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => vars[k]);
   }
 
-  // ---- discovery -------------------------------------------------------------
+  // ---- discovery ---------------------------------------------------------------
+
   // The unique_id keeps its ending even when an entity is renamed. The frontend
   // registry has no unique_id, so it is read over the websocket whenever the registry
   // changes; until then (or without access) the entity_id stands in.
-
   async _readUniqueIds() {
     this._registry = this._hass.entities;
     try {
@@ -467,30 +596,23 @@ class DreoCard extends HTMLElement {
     }
   }
 
-  _entitiesOf(devId, domain) {
-    return Object.entries(this._hass.entities || {}).filter(([id, r]) => r.device_id === devId && id.startsWith(`${domain}.`));
-  }
-
   _endsWith(id, end) {
     return (this._uids?.[id] || id.split(".")[1]).endsWith(`_${end}`);
   }
 
-  _findRole(devId, domain, ends) {
-    const mine = this._entitiesOf(devId, domain);
-    if (!ends) return mine[0]?.[0];
-    for (const end of ends) {
-      const hit = mine.find(([id]) => this._endsWith(id, end));
-      if (hit) return hit[0];
-    }
-    return undefined;
+  // `mine` are the entity_ids of one device.
+  _findRole(mine, domain, ends = []) {
+    const ids = mine.filter((id) => id.startsWith(`${domain}.`));
+    return ends.length ? ends.map((end) => ids.find((id) => this._endsWith(id, end))).find(Boolean) : ids[0];
   }
 
   // The switches of a device: [entity_id, key of the translated name], the known ones first.
-  _findSwitches(devId, except) {
+  // Those with a role have their own place on the card.
+  _findSwitches(mine, taken) {
     const keys = Object.keys(SWITCHES);
-    return this._entitiesOf(devId, "switch")
-      .filter(([id, r]) => !r.hidden && !except.includes(id))
-      .map(([id]) => [id, keys.find((k) => SWITCHES[k].some((end) => this._endsWith(id, end)))])
+    return mine
+      .filter((id) => id.startsWith("switch.") && !this._hass.entities[id].hidden && !taken.includes(id))
+      .map((id) => [id, keys.find((k) => SWITCHES[k].some((end) => this._endsWith(id, end)))])
       .sort(([, a], [, b]) => (a ? keys.indexOf(a) : keys.length) - (b ? keys.indexOf(b) : keys.length));
   }
 
@@ -510,25 +632,26 @@ class DreoCard extends HTMLElement {
     const ids = wanted
       ? [wanted]
       : [...new Set(Object.values(hass.entities || {}).filter((r) => r.platform === "dreo" && r.device_id).map((r) => r.device_id))];
+    const { TYPE, ROLES } = this.constructor;
     for (const id of ids) {
-      const e = { fan: this._findRole(id, "fan") };
-      for (const [role, [domain, ends]] of Object.entries(ROLES)) e[role] = this._findRole(id, domain, ends);
-      if (!e.fan) continue;
+      const mine = Object.keys(hass.entities || {}).filter((entity) => hass.entities[entity].device_id === id);
+      const e = { main: this._findRole(mine, TYPE) };
+      // a dehumidifier has the same domain
+      if (!e.main || hass.states[e.main]?.attributes.device_class === "dehumidifier") continue;
+      for (const [role, [domain, ends]] of Object.entries(ROLES)) e[role] = this._findRole(mine, domain, ends);
       const d = hass.devices?.[id];
       return {
         id,
         model: d?.model,
-        name: this._config.name || d?.name_by_user || d?.name || this._t("name"),
+        name: this._config.name || d?.name_by_user || d?.name || this._t(TYPE),
         e,
-        // a mode made of two switches; without angles swinging on and off is all there is
-        pair: !e.mode && !!e.swing_h && !!e.swing_v && !!(e.left || e.up),
-        switches: this._findSwitches(id, [e.swing_h, e.swing_v]),
+        switches: this._findSwitches(mine, Object.values(e)),
       };
     }
     return null;
   }
 
-  // ---- values ----------------------------------------------------------------
+  // ---- values ------------------------------------------------------------------
 
   _st(role) {
     // a switch goes by its entity_id
@@ -536,28 +659,14 @@ class DreoCard extends HTMLElement {
     return id ? this._hass.states[id] : undefined;
   }
 
-  // What Home Assistant reports, null while the entity has no value.
+  // What Home Assistant reports, null while the entity has no value: a number where it is one,
+  // the options of a select always as they are.
   _reported(role) {
-    const fan = this._st("fan");
-    if (role === "power") return OFF.includes(fan?.state) ? null : fan.state;
-    if (role in CAN) {
-      if (this._power !== "on") return null;
-      const { percentage, preset_mode, oscillating } = fan.attributes;
-      if (role === "speed") return percentage ? Math.ceil((percentage * this._speeds) / 100) : null;
-      if (role === "swing") return oscillating == null ? null : oscillating ? "on" : "off";
-      return preset_mode ?? null;
-    }
-    if (role === "mode" && this._dev?.pair) {
-      const [h, v] = ["swing_h", "swing_v"].map((r) => this._st(r)?.state);
-      if (OFF.includes(h) || OFF.includes(v)) return null;
-      return Object.keys(MODES)[(h === "on" ? 1 : 0) + (v === "on" ? 2 : 0)];
-    }
-    const state = this._st(role)?.state;
     if (["bright", "hue", "effect"].includes(role)) return this._lightValue(role);
-    if (OFF.includes(state)) return null;
-    if (["mode", "light", "tempo"].includes(role) || role.startsWith("switch.")) return state;
-    const n = Number(state);
-    return Number.isFinite(n) ? n : null;
+    const entity = this._st(role === "power" ? "main" : role);
+    if (OFF.includes(entity?.state)) return null;
+    const n = entity.entity_id?.startsWith("select.") ? NaN : Number(entity.state);
+    return Number.isFinite(n) ? n : entity.state;
   }
 
   // Null while the light is off. It has no brightness while it breathes.
@@ -573,116 +682,52 @@ class DreoCard extends HTMLElement {
   // What the card shows: the handle under the finger, a change on its way, else the reported value.
   _value(role) {
     if (this._drag?.role === role) return this._drag.value;
-    return this._calls[role]?.value ?? this._pending[role]?.value ?? this._reported(role);
+    return this._calls[role]?.value ?? this._reported(role);
   }
 
   get _power() {
-    const state = this._st("fan")?.state;
+    const state = this._st("main")?.state;
     return OFF.includes(state) ? "offline" : state === "off" ? "off" : "on";
-  }
-
-  _can(what) {
-    return !!((this._st("fan")?.attributes.supported_features || 0) & CAN[what]);
   }
 
   _shows(part) {
     return !(this._config.hide || []).includes(part);
   }
 
-  // Number of speeds; 100 (a plain percentage) for a model that is not known.
-  get _speeds() {
-    const step = Number(this._st("fan")?.attributes.percentage_step);
-    return Number(this._config.speeds) || SPEEDS[this._dev?.model] || (step > 1 ? Math.round(100 / step) : 100);
-  }
+  // ---- dragging ----------------------------------------------------------------
 
-  // The axis with the limits of this model.
-  _axis(name) {
-    const a = AXES[name];
-    const ends = (key, roles, pick) => {
-      const all = roles.map((r) => Number(this._st(r)?.attributes?.[key])).filter(Number.isFinite);
-      return all.length ? pick(...all) : a[key];
-    };
-    return { ...a, min: ends("min", [a.lo, a.angle], Math.min), max: ends("max", [a.hi, a.angle], Math.max) };
-  }
-
-  // [min, max] a handle may take, next to its opposite limit.
+  // [min, max, step] of a bar or a handle.
   _range(role) {
+    return { bright: [5, 100, 5], hue: [0, 359, 1] }[role];
+  }
+
+  // The same for a number entity, with `min` and `max` in case it does not tell.
+  _limits(role, min, max) {
     const attr = this._st(role)?.attributes || {};
-    let [min, max] = [attr.min ?? BOUNDS[role][0], attr.max ?? BOUNDS[role][1]].map(Number);
-    const a = AXES[AXIS_OF[role]];
-    if (role === a.lo && this._value(a.hi) != null) max = Math.min(max, this._value(a.hi) - MIN_SPAN);
-    if (role === a.hi && this._value(a.lo) != null) min = Math.max(min, this._value(a.lo) + MIN_SPAN);
-    return [min, max];
+    return [Number(attr.min ?? min), Number(attr.max ?? max), Number(attr.step) || this.constructor.STEP];
   }
 
   _fit(role, raw) {
-    const step = Number(this._st(role)?.attributes?.step) || STEP;
-    const [min, max] = this._range(role);
+    const [min, max, step] = this._range(role);
     // + 0 turns -0 into 0
     return Math.min(max, Math.max(min, Math.round(raw / step) * step)) + 0;
-  }
-
-  // What one scale shows: { kind: "range", lo, hi } while it swings, { kind: "ray", at }
-  // for a fixed direction, "still" when the other axis swings alone and the fan does
-  // not tell where this one points, "none" without values (off, not reachable).
-  _view(name) {
-    const a = AXES[name];
-    if (this._power !== "on") return { kind: "none" };
-    const lo = this._value(a.lo);
-    const hi = this._value(a.hi);
-    const at = this._value(a.angle);
-    const mode = this._value("mode");
-    if (mode == null) return { kind: "none" };
-    // a mode this card does not know: go by what has values
-    const swings = MODES[mode.toLowerCase()]?.includes(name) ?? lo != null;
-    if (swings) return lo != null && hi != null ? { kind: "range", lo, hi } : { kind: "none" };
-    const other = !!MODES[mode.toLowerCase()]?.length;
-    // hass-dreo tells the fixed direction all the time, it only counts when nothing swings
-    if (at != null && !(this._dev.pair && other)) return { kind: "ray", at };
-    return { kind: other ? "still" : "none" };
-  }
-
-  // ---- dragging --------------------------------------------------------------
-
-  // Drawing angle of the pointer around the center of its scale, null too close to it.
-  _pointerAngle(e, name) {
-    const track = this.shadowRoot.querySelector(`.track[data-axis="${name}"]`);
-    if (track) {
-      const { min, max } = this._axis(name);
-      const box = track.getBoundingClientRect();
-      // not far beyond the ends: _dragMove takes a jump of more than half a turn for the other way round
-      const part = Math.min(1.2, Math.max(-0.2, (e.clientX - box.left) / box.width));
-      return min + part * (max - min);
-    }
-    const svg = this.shadowRoot.querySelector(`svg[data-axis="${name}"]`);
-    const m = svg?.getScreenCTM();
-    if (!m) return null;
-    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
-    const dx = p.x - AXES[name].cx;
-    const dy = AXES[name].cy - p.y;
-    return Math.hypot(dx, dy) < 12 ? null : (Math.atan2(dy, dx) * 180) / Math.PI;
-  }
-
-  // [min, max, step] of the bars set by sliding across.
-  _slideRange(role) {
-    return { speed: [1, this._speeds, 1], bright: [5, 100, 5], hue: [0, 359, 1] }[role];
   }
 
   // The value under the pointer.
   _slideAt(e, bar) {
     const role = bar.dataset.slide;
-    const [min, max, step] = this._slideRange(role);
+    const [min, max, step] = this._range(role);
     const box = bar.getBoundingClientRect();
     const raw = ((e.clientX - box.left) / box.width) * max;
-    // a block of the speed counts as a whole
-    return Math.min(max, Math.max(min, role === "speed" ? Math.ceil(raw) : Math.round(raw / step) * step));
+    // a block counts as a whole
+    return Math.min(max, Math.max(min, step === 1 && role !== "hue" ? Math.ceil(raw) : Math.round(raw / step) * step));
   }
 
   _dragStart(e) {
     const bar = e.target.closest?.("[data-slide]");
     if (bar) {
       const role = bar.dataset.slide;
-      if (this._drag || (role === "speed" && this._calls.power) || (e.pointerType === "mouse" && e.button !== 0)) return;
+      if (this._drag || this._blocked(role) || (e.pointerType === "mouse" && e.button !== 0)) return;
       bar.setPointerCapture?.(e.pointerId);
       const start = this._value(role);
       this._drag = { role, bar, id: e.pointerId, start, value: start, x: e.clientX, moving: false };
@@ -693,12 +738,11 @@ class DreoCard extends HTMLElement {
     if (!handle || this._drag || (e.pointerType === "mouse" && e.button !== 0)) return;
     const { role } = handle.dataset;
     const value = this._value(role);
-    if (value == null) return;
-    const axis = AXIS_OF[role];
+    if (value == null || this._blocked(role)) return;
     handle.setPointerCapture?.(e.pointerId);
     handle.classList.add("drag");
-    // the angle is followed step by step, so passing behind the fan does not make the handle jump to the other end
-    this._drag = { role, axis, id: e.pointerId, start: value, value, turned: 0, last: this._pointerAngle(e, axis) };
+    this._drag = { role, id: e.pointerId, start: value, value };
+    this._grab(this._drag, e);
     this._error = "";
   }
 
@@ -708,18 +752,17 @@ class DreoCard extends HTMLElement {
     if (d.bar) {
       if (!d.moving && Math.abs(e.clientX - d.x) < SLIDE_PX) return;
       d.moving = true;
-      d.value = this._slideAt(e, d.bar);
+      const now = this._slideAt(e, d.bar);
+      if (now === d.value) return;
+      d.value = now;
       this._paintSlides();
       return;
     }
-    const angle = this._pointerAngle(e, d.axis);
-    if (angle == null) return;
-    if (d.last != null) d.turned += (((angle - d.last) % 360) + 540) % 360 - 180;
-    d.last = angle;
-    const value = this._fit(d.role, d.start + d.turned);
-    if (value === d.value) return;
+    const value = this._follow(d, e);
+    if (value == null || value === d.value) return;
     d.value = value;
-    this._paint(d.axis);
+    this._paintHead();
+    this._paintBody();
   }
 
   _dragEnd(e, commit) {
@@ -727,8 +770,13 @@ class DreoCard extends HTMLElement {
     if (!d || e.pointerId !== d.id) return;
     this._drag = null;
     if (commit && d.bar) this._choose(d.role, d.moving ? d.value : this._slideAt(e, d.bar));
-    else if (commit && d.value !== d.start) this._change(d.role, d.value);
+    else if (commit && d.value !== d.start) this._choose(d.role, d.value);
     else this._refresh();
+  }
+
+  // Switching on or off is on its way.
+  _blocked(role) {
+    return this.constructor.RUNNING.includes(role) && !!this._calls.power;
   }
 
   _key(e) {
@@ -736,47 +784,38 @@ class DreoCard extends HTMLElement {
     const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 3, PageDown: -3, Home: -Infinity, End: Infinity }[e.key];
     if (!role || !dir || this._drag || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    const now = this._value(role);
-    const bar = this._slideRange(role);
-    if (bar) {
-      const [min, max, step] = bar;
-      const by = role === "hue" ? 10 : step;
-      this._choose(role, Math.min(max, Math.max(min, (Number(now) || 0) + dir * by)), KEY_WAIT_MS);
-      return;
-    }
-    if (now == null) return;
-    const step = Number(this._st(role)?.attributes?.step) || STEP;
-    const [min, max] = this._range(role);
-    const value = this._fit(role, Math.min(max, Math.max(min, now + dir * step)));
-    if (value !== now) this._change(role, value, KEY_WAIT_MS);
+    this._nudge(role, dir);
   }
 
-  _chooseMode(option) {
-    if (this._power !== "on" || this._calls.power || option === this._value("mode")) return;
-    this._change("mode", option);
+  // Several of them become one write.
+  _nudge(role, dir) {
+    const now = this._value(role);
+    // only a bar can be set without a value
+    if (now == null && !this.shadowRoot.querySelector(`[data-slide="${role}"]`)) return;
+    const step = role === "hue" ? 10 : this._range(role)[2];
+    this._choose(role, this._fit(role, (Number(now) || 0) + dir * step), KEY_WAIT_MS);
   }
+
+  // ---- calls to the device, its light and its switches -------------------------
 
   _choose(role, value, wait = 0) {
     if (this._power === "offline" || value === this._value(role)) return this._refresh();
-    // everything else would switch a fan or a light on that is off
-    if (role in CAN && (this._power !== "on" || this._calls.power)) return this._refresh();
+    const { RUNNING } = this.constructor;
+    // everything else would switch a device or a light on that is off
+    if (RUNNING.includes(role) && (this._power !== "on" || this._calls.power)) return this._refresh();
     if (LIGHT.includes(role) && (this._reported("light") !== "on" || this._calls.light)) return this._refresh();
     // the integration answers a brightness in this effect with a repair issue
     const breath = role === "effect" && this._isBreath(value);
     if (role === "bright" && this._isBreath(this._value("effect"))) return this._refresh();
-    if (role === "power") this._pending = {};
     // nothing that still waits may switch it on again
-    const drop = { power: [...Object.keys(CAN), "timer_on", "timer_off"], light: LIGHT }[role] || (breath ? ["bright"] : []);
+    const drop = { power: [...RUNNING, "timer_on", "timer_off"], light: LIGHT }[role] || (breath ? ["bright"] : []);
     for (const r of drop) delete this._calls[r];
     this._call(role, value, wait);
   }
 
-  // ---- calls to the fan, the light and the switches --------------------------
-  // Unlike the angles these are done only when the cloud has them. They go out one
-  // after the other, so that what was tapped last also arrives last; of several
-  // values for the same thing only the latest is sent. The value stays on the card
-  // until the device reports it.
-
+  // They go out one after the other, so that what was tapped last also arrives last;
+  // of several values for the same thing only the latest is sent. The value stays on
+  // the card until the device reports it.
   async _call(role, value, wait) {
     const running = this._calls[role];
     if (running && !running.done) {
@@ -784,8 +823,8 @@ class DreoCard extends HTMLElement {
       running.ready = Date.now() + wait;
       return this._refresh();
     }
-    for (const [other, c] of Object.entries(this._calls)) if (c.done) delete this._calls[other];
-    const call = (this._calls[role] = { value, ready: Date.now() + wait });
+    for (const [other, c] of Object.entries(this._calls)) if (c.done && !this.constructor.KEEPS.includes(other)) delete this._calls[other];
+    const call = (this._calls[role] = { value, ready: Date.now() + wait, ...this._about(role) });
     const mine = () => this._calls[role] === call;
     const before = this._reported(role);
     const target = this._target(role);
@@ -803,6 +842,11 @@ class DreoCard extends HTMLElement {
           await this._sending;
           continue;
         }
+        if (this._held(role)) {
+          await sleep(100);
+          this._sync();
+          continue;
+        }
         sent = call.value;
         const [service, data] = this._service(role, sent);
         const run = this._hass.callService(target.split(".")[0], service, { entity_id: target, ...data });
@@ -811,103 +855,17 @@ class DreoCard extends HTMLElement {
       }
       call.done = true;
       this._update();
-      const taken = () => {
-        const now = this._reported(role);
-        if (now === call.value) return true;
-        // the device knows only some levels of brightness, so any change will do
-        if (role === "bright") return now !== before;
-        // the minutes may already be running
-        if (role.startsWith("timer")) return call.value > 0 && now > 0 && now <= call.value && now !== before;
-        return role === "hue" && Math.abs(((now - call.value + 540) % 360) - 180) <= 5;
-      };
+      const taken = () => this._taken(role, call, before);
       for (let t = 0; t < CONFIRM_MS && mine() && !taken(); t += 250) await sleep(250);
       // off the page, or off in the meantime, the card cannot tell
-      const known = role in CAN ? this._power === "on" : this._reported(role) != null;
-      const visible = this.isConnected && known && role !== "bright";
+      const known = this.constructor.RUNNING.includes(role) ? this._power === "on" : this._reported(role) != null;
+      const visible = this.isConnected && known && !this._loose(role);
       if (mine() && visible && !taken()) this._fail(this._t("not_taken"));
     } catch (err) {
-      if (mine()) this._fail(this._t("error", { msg: err?.message || err }));
+      if (mine()) this._failed(err);
     }
     if (mine()) delete this._calls[role];
     this._update();
-  }
-
-  _target(role) {
-    if (role.startsWith("switch.")) return role;
-    if (role === "tempo" || role.startsWith("timer")) return this._dev.e[role];
-    return role === "light" || LIGHT.includes(role) ? this._dev.e.light : this._dev.e.fan;
-  }
-
-  _service(role, value) {
-    if (role === "light" || role.startsWith("switch.")) return [`turn_${value}`, {}];
-    // rounded up: the integration rounds down to the next level
-    if (role === "bright") return ["turn_on", { brightness: Math.ceil((value * 255) / 100) }];
-    if (role === "hue") return ["turn_on", { rgb_color: toRgb(value) }];
-    if (role === "effect") return ["turn_on", { effect: value }];
-    if (role === "tempo") return ["select_option", { option: value }];
-    if (role.startsWith("timer")) return ["set_value", { value }];
-    if (role === "power") return [value === "on" ? "turn_on" : "turn_off", {}];
-    if (role === "preset") return ["set_preset_mode", { preset_mode: value }];
-    if (role === "swing") return ["oscillate", { oscillating: value === "on" }];
-    // rounded down: the integration rounds up to the next speed
-    return ["set_percentage", { percentage: Math.max(1, Math.floor((value * 100) / this._speeds)) }];
-  }
-
-  // ---- sending ---------------------------------------------------------------
-
-  _change(role, value, wait = 0) {
-    this._error = "";
-    this._pending[role] = { value, ready: Date.now() + wait, sent: 0, tries: 0 };
-    this._refresh();
-    this._pump();
-  }
-
-  // Sends the pending changes one after the other and watches them until the fan has them.
-  async _pump() {
-    if (this._pumping) return;
-    this._pumping = true;
-    try {
-      while (Object.keys(this._pending).length) {
-        const role = this._nextRole();
-        if (role) await this._send(role);
-        else {
-          await sleep(250);
-          this._settle();
-        }
-        // draws only what changed: a full redraw on every round would swallow taps
-        this._update();
-      }
-    } finally {
-      this._pumping = false;
-    }
-  }
-
-  // Angles first, a new mode last: it takes the entities of the old mode away.
-  _nextRole() {
-    const now = Date.now();
-    const fresh = this._sync();
-    for (const [role, p] of Object.entries(this._pending)) {
-      // switched off in the meantime: choosing a mode would switch the fan on again
-      const gone = this._power !== "on" || this._reported(role) == null || (role === "mode" && !fresh);
-      if (!p.sent && gone) delete this._pending[role];
-    }
-    const open = Object.entries(this._pending).filter(([, p]) => !p.sent);
-    const angles = open.filter(([role]) => role !== "mode");
-    const ready = angles.filter(([, p]) => p.ready <= now).map(([role]) => role);
-    // The integration pushes a limit away when it comes too close to the opposite one
-    // it knows. If both change, one of the two orders always keeps the distance.
-    const free = ready.find((role) => {
-      const a = AXES[AXIS_OF[role]];
-      if (role === a.angle) return true;
-      const other = role === a.lo ? a.hi : a.lo;
-      const p = this._pending[other];
-      const there = p?.sent ? p.value : this._reported(other);
-      const { value } = this._pending[role];
-      return there == null || (role === a.lo ? there - value : value - there) >= MIN_SPAN;
-    });
-    if (free) return free;
-    if (ready.length && ready.length === angles.length) return ready[0];
-    return angles.length ? undefined : open[0]?.[0];
   }
 
   // Off the page (pop-up closed) the card gets no updates any more.
@@ -917,47 +875,48 @@ class DreoCard extends HTMLElement {
     return !!fresh;
   }
 
-  // Waits until `test` holds, but not longer than `ms`.
-  async _until(test, ms) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-      this._sync();
-      if (test()) return true;
-    }
+  // What else to remember of a change, and whether it has to wait for another one.
+  _about() {
+    return {};
+  }
+
+  _held() {
     return false;
   }
 
-  async _send(role) {
-    const p = this._pending[role];
-    const { e, pair } = this._dev;
-    p.sent = this._lastSent = Date.now();
-    p.tries += 1;
-    try {
-      if (role === "mode" && pair) await this._sendPair(p, e);
-      else if (role === "mode") await this._hass.callService("select", "select_option", { entity_id: e.mode, option: p.value });
-      else {
-        await this._hass.callService("number", "set_value", { entity_id: e[role], value: p.value });
-        if (pair) await this._until(() => this._reported(role) === p.value, GAP_MS);
-        else await sleep(GAP_MS);
-      }
-    } catch (err) {
-      this._fail(this._t("error", { msg: err?.message || err }));
-      if (this._pending[role] === p) delete this._pending[role];
-    }
+  _taken(role, call, before) {
+    const now = this._reported(role);
+    if (now === call.value) return true;
+    if (this._loose(role)) return now !== before;
+    // the minutes may already be running
+    if (role.startsWith("timer")) return call.value > 0 && now > 0 && now <= call.value && now !== before;
+    return role === "hue" && Math.abs(((now - call.value + 540) % 360) - 180) <= 5;
   }
 
-  // The mode as two switches. The integration works out the second from what the fan
-  // last reported, so the first has to be back before. Switching on comes first: the
-  // fan does not stop in between.
-  async _sendPair(p, e) {
-    const steps = ["h", "v"].map((axis) => [e[`swing_${axis}`], MODES[p.value].includes(axis) ? "on" : "off"]);
-    for (const [id, want] of steps.sort(([, a], [, b]) => (a === b ? 0 : a === "on" ? -1 : 1))) {
-      const there = () => this._hass.states[id]?.state === want;
-      if (there()) continue;
-      await this._hass.callService("switch", `turn_${want}`, { entity_id: id });
-      if (!(await this._until(there, RESEND_MS))) return;
-      // changed again or switched off in the meantime
-      if (this._pending.mode !== p || this._power !== "on") return;
-    }
+  // The device knows only some levels, so any change will do.
+  _loose(role) {
+    return role === "bright";
+  }
+
+  _target(role) {
+    if (role.startsWith("switch.")) return role;
+    // a role with an entity of its own, the rest are attributes of the light or the device
+    return this._dev.e[role] || (LIGHT.includes(role) ? this._dev.e.light : this._dev.e.main);
+  }
+
+  _service(role, value) {
+    // rounded up: the integration rounds down to the next level
+    if (role === "bright") return ["turn_on", { brightness: Math.ceil((value * 255) / 100) }];
+    if (role === "hue") return ["turn_on", { rgb_color: toRgb(value) }];
+    if (role === "effect") return ["turn_on", { effect: value }];
+    const domain = this._target(role).split(".")[0];
+    if (domain === "number") return ["set_value", { value }];
+    if (domain === "select") return ["select_option", { option: value }];
+    return [`turn_${value}`, {}];
+  }
+
+  _failed(err) {
+    this._fail(this._t("error", { msg: err?.message || err }));
   }
 
   _fail(msg) {
@@ -969,92 +928,75 @@ class DreoCard extends HTMLElement {
     }, ERROR_MS);
   }
 
-  _settle() {
-    const now = Date.now();
-    for (const [role, p] of Object.entries(this._pending)) {
-      if (!p.sent) continue;
-      const reported = this._reported(role);
-      const age = now - p.sent;
-      let over = false;
-      // taken off the page (pop-up closed) or without a value: nothing left to watch
-      if (!this.isConnected || (role !== "mode" && reported == null) || this._power !== "on") over = true;
-      else if (reported === p.value) over = role === "mode" || this._dev.pair || now - this._lastSent >= CONFIRM_MS;
-      else if (role !== "mode" && age >= RESEND_MS && p.tries < MAX_TRIES) p.sent = 0;
-      else if (age >= CONFIRM_MS) {
-        this._fail(this._t("not_taken"));
-        over = true;
-      }
-      if (over) delete this._pending[role];
-    }
-  }
-
-  // Not yet written, or written just now.
+  // Not yet written.
   _waiting(role) {
-    if (this._calls[role]) return !this._calls[role].done;
-    const p = this._pending[role];
-    return !!p && (!p.sent || (role === "mode" || this._dev.pair ? this._reported(role) !== p.value : Date.now() - p.sent < GAP_MS));
+    return !!this._calls[role] && !this._calls[role].done;
   }
 
-  // ---- rendering -------------------------------------------------------------
+  // ---- rendering ---------------------------------------------------------------
+
+  // What a card adds to the values that make it draw again.
+  _extra() {
+    return null;
+  }
+
+  // Runs after every redraw.
+  _paintBody() {}
 
   _update() {
     if (!this._config || this._drag) return;
     const hass = this._hass;
     const dev = this._discover();
     this._dev = dev;
+    const { TYPE, WATCH, LIVE } = this.constructor;
     const sig = JSON.stringify([
-      dev && Object.values(dev.e).map((id) => id && [hass.states[id]?.state, hass.states[id]?.attributes?.options]),
-      dev && ["percentage", "preset_mode", "preset_modes", "oscillating", "supported_features", "temperature"].map((k) => this._st("fan")?.attributes[k]),
+      dev && Object.entries(dev.e).map(([role, id]) => id && !LIVE.includes(role) && [hass.states[id]?.state, hass.states[id]?.attributes?.options]),
+      dev && WATCH.map((k) => this._st("main")?.attributes[k]),
       dev && ["brightness", "rgb_color", "effect", "effect_list", "supported_color_modes"].map((k) => this._st("light")?.attributes[k]),
       dev?.switches.map(([id]) => [id, hass.states[id]?.state]),
       Object.entries(this._calls).map(([role, c]) => [role, c.value, !!c.done]),
       dev?.name,
-      Object.entries(this._pending).map(([role, p]) => [role, p.value, this._waiting(role)]),
+      this._extra(),
       this._error,
       this._config,
       hass.language,
     ]);
-    if (sig === this._sig) return;
+    const live = dev && LIVE.map((role) => this._value(role)).join();
+    if (sig === this._sig) {
+      if (live === this._live) return;
+      this._live = live;
+      this._paintHead();
+      return this._paintBody();
+    }
     this._sig = sig;
+    this._live = live;
 
-    const css = `<style>${this._css()}</style>`;
     if (!dev) {
-      this.shadowRoot.innerHTML = `${css}<ha-card><div class="note">${esc(this._t("no_device"))}</div></ha-card>`;
+      this._box.innerHTML = `<ha-card><div class="note">${esc(this._t(`no_${TYPE}`))}</div></ha-card>`;
       return;
     }
     // keyboard users keep their place
     const focus = this.shadowRoot.activeElement?.dataset;
     const power = this._power;
-    const on = power === "on";
     const err = this._error ? `<div class="msg" role="alert">${esc(this._error)}</div>` : "";
-    // a fan that is off has no values and must not be switched on by a stray tap
-    const axes = on && this._shows("scales") ? this._axes() : [];
-    const draw = (axis) => (this._config.angles === "slider" ? this._slider(axis) : this._dial(axis));
-    const angles = axes.length
-      ? this._fold("angles", () => `<div class="axes ${axes.length > 1 ? "two" : ""}">${axes.map(draw).join("")}</div>`)
-      : "";
-    const parts = [
-      on ? this._speed() + this._presets() + this._modes() : "",
-      angles,
-      power === "offline" ? "" : this._light() + this._timer() + this._settings(),
-    ].join("");
+    const parts = this._body(power);
     const head = this._shows("head") || !parts ? this._head(power) : "";
-    this.shadowRoot.innerHTML = `${css}<ha-card>${head}${err}${parts}</ha-card>`;
+    this._box.innerHTML = `<ha-card>${head}${err}${parts}</ha-card>`;
     this._paintSlides();
-    if (this._open.angles) for (const axis of axes) this._paint(axis);
-    for (const key of ["role", "slide", "mode", "preset", "swing", "power", "fold", "switch", "effect", "tempo", "hue", "timer"]) {
-      if (!focus?.[key]) continue;
-      const all = [...this.shadowRoot.querySelectorAll(`[data-${key}]`)];
-      (key === "power" ? all[0] : all.find((el) => el.dataset[key] === focus[key]))?.focus({ preventScroll: true });
-    }
+    this._paintBody();
+    // the first data attribute tells what a control is for
+    const [key, was] = Object.entries(focus || {})[0] || [];
+    if (!key) return;
+    const all = [...this.shadowRoot.querySelectorAll(`[data-${key}]`)];
+    (key === "power" ? all[0] : all.find((el) => el.dataset[key] === was))?.focus({ preventScroll: true });
   }
 
   // Like the other cards of this family: picture, small name, large state, details.
   _head(power) {
-    const warm = this._temperature();
+    const reading = this._reading();
     const name =
-      this._shows("name") || warm
-        ? `<div class="name">${this._shows("name") ? `<span>${esc(this._dev.name)}</span>` : ""}${warm ? `<i>${esc(warm)}</i>` : ""}</div>`
+      this._shows("name") || reading
+        ? `<div class="name">${this._shows("name") ? `<span>${esc(this._dev.name)}</span>` : ""}${reading ? `<i>${esc(reading)}</i>` : ""}</div>`
         : "";
     const on = this._value("power") === "on";
     const btn =
@@ -1062,39 +1004,8 @@ class DreoCard extends HTMLElement {
         ? `<button class="power ${on ? "on" : ""} ${this._waiting("power") ? "wait" : ""}" data-power="${on ? "off" : "on"}" aria-pressed="${on}"
             aria-label="${esc(this._t("power"))}"><ha-icon icon="mdi:power"></ha-icon></button>`
         : "";
-    return `<div class="head"><div class="dicon ${power}"><ha-icon icon="mdi:${power === "on" ? "fan" : "fan-off"}"></ha-icon></div>
+    return `<div class="head"><div class="dicon ${power}"><ha-icon icon="mdi:${this.constructor.ICON}${power === "on" ? "" : "-off"}"></ha-icon></div>
       <div class="text">${name}<div class="status">${esc(this._status())}</div><div class="sub">${esc(this._detail())}</div></div>${btn}</div>`;
-  }
-
-  // The large line: the speed, or that the fan is off.
-  _status() {
-    if (this._power !== "on") return this._t(this._power);
-    const now = this._value("speed");
-    if (!now) return this._t("on");
-    return this._speeds === 100 ? `${now} %` : this._t("level", { n: now });
-  }
-
-  // The line below: preset mode and how the fan swings.
-  _detail() {
-    if (this._power !== "on") return "";
-    const span = {};
-    for (const name of Object.keys(AXES)) {
-      const view = this._view(name);
-      if (view.kind === "range") span[name] = view.hi - view.lo;
-    }
-    const mode = this._value("mode") ?? { on: "swings", off: "fixed" }[this._value("swing")];
-    const key = Object.keys(span).join("");
-    const swing = key ? this._t(`swings_${key}`, span) : mode === "swings" || mode?.toLowerCase() === "fixed" ? this._t(mode.toLowerCase()) : "";
-    const preset = this._value("preset");
-    return [preset && this._presetName(preset), swing].filter(Boolean).join(" · ");
-  }
-
-  // What the fan measures, if it does.
-  _temperature() {
-    if (this._power === "offline") return "";
-    const t = this._st("fan")?.attributes.temperature;
-    if (typeof t !== "number") return "";
-    return `${t.toLocaleString(this._hass.language, { maximumFractionDigits: 1 })}\u00a0${this._hass.config?.unit_system?.temperature || "°C"}`;
   }
 
   // While dragging, the head follows without a redraw.
@@ -1102,33 +1013,43 @@ class DreoCard extends HTMLElement {
     if (!this.shadowRoot.querySelector(".head")) return;
     this.shadowRoot.querySelector(".status").textContent = this._status();
     this.shadowRoot.querySelector(".sub").textContent = this._detail();
+    const reading = this.shadowRoot.querySelector(".name i");
+    if (reading) reading.textContent = this._reading();
   }
 
-  _presetName(p) {
-    const key = p.toLowerCase();
-    return PRESET_ICONS[key] ? this._t(`p_${key}`) : p;
-  }
-
-  // One block per speed, a plain bar when there are too many of them.
-  _speed() {
-    if (!this._shows("speed") || !this._can("speed")) return "";
-    const n = this._speeds;
-    const blocks = n <= 12 ? "<i></i>".repeat(n) : `<i class="bar"></i>`;
-    return this._bar("speed", "speedometer", blocks);
-  }
-
-  // A bar set by tapping or sliding across.
-  _bar(role, icon, inner, after = "") {
-    const [min, max] = this._slideRange(role);
-    return `<div class="speed ${this._waiting(role) ? "wait" : ""}"><ha-icon icon="mdi:${icon}"></ha-icon>
+  // A bar set by tapping or sliding across, one block per level unless there are too many.
+  _bar(role, icon = "", after = "") {
+    const [min, max] = this._range(role);
+    const inner = role === "hue" ? `<i class="thumb"></i>` : max <= MAX_BLOCKS ? "<i></i>".repeat(max) : `<i class="bar"></i>`;
+    return `<div class="speed ${this._waiting(role) ? "wait" : ""}">${icon && `<ha-icon icon="mdi:${icon}"></ha-icon>`}
       <div class="slide" data-slide="${role}" role="slider" tabindex="0" aria-label="${esc(this._t(role))}" aria-valuemin="${min}" aria-valuemax="${max}">${inner}</div>${after}</div>`;
+  }
+
+  // What makes an element a handle; _place() puts it where it belongs.
+  _handle(role, orientation) {
+    return `data-role="${role}" tabindex="0" role="slider" aria-label="${esc(this._t(`limit_${role}`))}"${orientation ? ` aria-orientation="${orientation}"` : ""}`;
+  }
+
+  _grip(role) {
+    return `<div class="grip ${this._waiting(role) ? "wait" : ""}" ${this._handle(role)}></div>`;
+  }
+
+  // `at` is the place on a track in percent or, in a drawing, a point.
+  _place(el, value, text, at) {
+    const [min, max] = this._range(el.dataset.role);
+    if (Array.isArray(at)) el.setAttribute("transform", `translate(${at.map((n) => n.toFixed(1)).join(" ")})`);
+    else el.style.left = `${at}%`;
+    el.setAttribute("aria-valuemin", min);
+    el.setAttribute("aria-valuemax", max);
+    el.setAttribute("aria-valuenow", value);
+    el.setAttribute("aria-valuetext", text);
   }
 
   // Puts the values into the bars, without a redraw while one is dragged.
   _paintSlides() {
     for (const bar of this.shadowRoot.querySelectorAll("[data-slide]")) {
       const role = bar.dataset.slide;
-      const [min, max] = this._slideRange(role);
+      const [min, max] = this._range(role);
       const value = this._value(role);
       const now = Number(value) || 0;
       if (value == null || now < min || value === "white") bar.removeAttribute("aria-valuenow");
@@ -1149,7 +1070,13 @@ class DreoCard extends HTMLElement {
     this._paintHead();
   }
 
-  // ---- sections that fold ----------------------------------------------------
+  _button(kind, value, label, on, icon) {
+    return `<button data-${kind}="${esc(value)}" class="${on ? "on" : ""} ${on && this._waiting(kind) ? "wait" : ""}" aria-pressed="${on}">${
+      icon ? `<ha-icon icon="mdi:${icon}"></ha-icon>` : ""
+    }<span>${esc(label)}</span></button>`;
+  }
+
+  // ---- sections that fold ------------------------------------------------------
 
   // `inner` is a function, so that a closed section costs nothing.
   _fold(key, inner, info = "") {
@@ -1190,34 +1117,50 @@ class DreoCard extends HTMLElement {
     return String(effect).toLowerCase() === "breath";
   }
 
-  _light() {
-    if (!this._shows("light") || this._reported("light") == null) return "";
+  _group(label, buttons, kind = "") {
+    return `<div class="modes ${kind}" role="group" aria-label="${esc(label)}">${buttons.join("")}</div>`;
+  }
+
+  _presets(list) {
+    if (!this._shows("preset") || !list.length) return "";
+    const { ICONS, ICON } = this.constructor;
+    const btn = (p) => this._button("preset", p, this._known("p", p), p === this._value("preset"), ICONS[p.toLowerCase()] || ICON);
+    return this._group(this._t("preset"), list.map(btn), "presets");
+  }
+
+  // A row of buttons, one per option.
+  _choice(role, list, prefix) {
+    const buttons = list.map((o) => this._button(role, o, this._known(prefix, o), o === this._value(role)));
+    return this._group(this._t(role), buttons, list.length > 5 ? "many" : "even");
+  }
+
+  // What can be set while the light is on.
+  _lightRows() {
     const { effect_list, supported_color_modes } = this._st("light").attributes;
     const color = (supported_color_modes || []).some((m) => m.startsWith("rgb") || m === "hs" || m === "xy");
-    const row = (role, list, prefix) =>
-      `<div class="modes ${list.length > 5 ? "many" : "even"}" role="group" aria-label="${esc(this._t(role))}">${list
-        .map((o) => this._button(role, o, this._known(prefix, o), o === this._value(role)))
-        .join("")}</div>`;
     const white = () =>
       `<button class="white ${this._value("hue") === "white" ? "on" : ""}" data-hue="white" aria-pressed="${this._value("hue") === "white"}"
         aria-label="${esc(this._t("white"))}" title="${esc(this._t("white"))}"></button>`;
-    const inner = () =>
-      [
-        color ? this._bar("hue", "palette", `<i class="thumb"></i>`, white()) : "",
-        this._bright != null ? this._bar("bright", "brightness-6", `<i class="bar"></i>`) : "",
-        effect_list?.length ? row("effect", effect_list, "e") : "",
-        this._reported("tempo") != null ? row("tempo", this._st("tempo").attributes.options || [], "t") : "",
-      ].join("");
+    return [
+      color ? this._bar("hue", "palette", white()) : "",
+      this._bright != null ? this._bar("bright", "brightness-6") : "",
+      effect_list?.length ? this._choice("effect", effect_list, "e") : "",
+      this._reported("tempo") != null ? this._choice("tempo", this._st("tempo").attributes.options || [], "t") : "",
+    ].join("");
+  }
+
+  _light() {
+    if (!this._shows("light") || this._reported("light") == null) return "";
     // does not fold: its controls are there while it is on, off there is nothing to set
     const lit = this._value("light") === "on";
     const open = lit && this._reported("light") === "on";
     return `<div class="fold"><div class="fold-toggle">${this._title("light", this._lightInfo())}
         <button class="power ${lit ? "on" : ""} ${this._waiting("light") ? "wait" : ""}" data-switch="light" data-to="${lit ? "off" : "on"}"
           role="switch" aria-checked="${lit}" aria-label="${esc(this._t("light"))}"><ha-icon icon="mdi:lightbulb${lit ? "" : "-outline"}"></ha-icon></button></div>
-      ${open ? `<div class="fold-body">${inner()}</div>` : ""}</div>`;
+      ${open ? `<div class="fold-body">${this._lightRows()}</div>` : ""}</div>`;
   }
 
-  // While the fan runs it can be switched off later, while it is off switched on.
+  // While the device runs it can be switched off later, while it is off switched on.
   get _timerRole() {
     return this._power === "on" ? "timer_off" : "timer_on";
   }
@@ -1234,7 +1177,7 @@ class DreoCard extends HTMLElement {
       `<button data-timer="${m}" class="${m === now ? "on" : ""} ${m === now && this._waiting(role) ? "wait" : ""}" aria-pressed="${m === now}"><span>${esc(m ? time(m) : this._t("timer_none"))}</span></button>`;
     return this._fold(
       "timer",
-      () => `<div class="label">${esc(label)}</div><div class="modes even" role="group" aria-label="${esc(label)}">${TIMES.filter((m) => m <= max).map(btn).join("")}</div>`,
+      () => `<div class="label">${esc(label)}</div>${this._group(label, TIMES.filter((m) => m <= max).map(btn), "even")}`,
       now > 0 ? this._t(`timer_after_${what}`, { t: time(now) }) : "",
     );
   }
@@ -1242,7 +1185,8 @@ class DreoCard extends HTMLElement {
   // The switches of the device that can be used at the moment.
   _settings() {
     if (!this._shows("settings")) return "";
-    const list = this._dev.switches.filter(([id]) => this._reported(id) != null);
+    const own = this.constructor.SWITCHES.map((role) => [role, role]);
+    const list = [...own, ...this._dev.switches].filter(([id]) => this._reported(id) != null);
     if (!list.length) return "";
     const label = ([id, key]) => {
       if (key) return this._t(`w_${key}`);
@@ -1256,176 +1200,7 @@ class DreoCard extends HTMLElement {
     );
   }
 
-  _presets() {
-    const list = this._st("fan").attributes.preset_modes || [];
-    if (!this._shows("preset") || !this._can("preset") || !list.length) return "";
-    const current = this._value("preset");
-    const btn = (p) => this._button("preset", p, this._presetName(p), p === current, PRESET_ICONS[p.toLowerCase()] || "fan");
-    return `<div class="modes presets" role="group" aria-label="${esc(this._t("preset"))}">${list.map(btn).join("")}</div>`;
-  }
-
-  _button(kind, value, label, on, icon) {
-    return `<button data-${kind}="${esc(value)}" class="${on ? "on" : ""} ${on && this._waiting(kind) ? "wait" : ""}" aria-pressed="${on}">${
-      icon ? `<ha-icon icon="mdi:${icon}"></ha-icon>` : ""
-    }<span>${esc(label)}</span></button>`;
-  }
-
-  // The axes to show: those this model has entities for, without one that stands still
-  // and does not tell its direction.
-  _axes() {
-    return Object.keys(AXES).filter((name) => this._view(name).kind !== "still" && [AXES[name].lo, AXES[name].hi, AXES[name].angle].some((role) => this._dev.e[role]));
-  }
-
-  // The directions of an air circulator, just on and off for a fan that swings one way.
-  _modes() {
-    if (!this._shows("modes")) return "";
-    const order = Object.keys(MODES);
-    const rank = (o) => (order.includes(o.toLowerCase()) ? order.indexOf(o.toLowerCase()) : order.length);
-    const options = [...(this._dev.pair ? order : this._st("mode")?.attributes?.options || [])].sort((x, y) => rank(x) - rank(y));
-    const buttons = options.length
-      ? options.map((o) => this._button("mode", o, rank(o) < order.length ? this._t(`m_${o.toLowerCase()}`) : o, o === this._value("mode")))
-      : this._can("swing")
-        ? ["off", "on"].map((o) => this._button("swing", o, this._t(`s_${o}`), o === this._value("swing")))
-        : [];
-    return buttons.length ? `<div class="modes ${options.length ? "" : "even"}" role="group" aria-label="${esc(this._t("modes"))}">${buttons.join("")}</div>` : "";
-  }
-
-  // Roles that can be set at the moment, from the lower to the upper limit.
-  _handles(name, view, reverse) {
-    const a = AXES[name];
-    if (view.kind === "ray") return [a.angle];
-    if (view.kind !== "range") return [];
-    return reverse ? [a.hi, a.lo] : [a.lo, a.hi];
-  }
-
-  // The plain form of one axis: a straight track, left/down to right/up.
-  _slider(name) {
-    const a = this._axis(name);
-    const view = this._view(name);
-    const at = (d) => `${(((d - a.min) / (a.max - a.min)) * 100).toFixed(2)}%`;
-    const nums = [];
-    for (let d = Math.ceil(a.min / 30) * 30; d <= a.max; d += 30) nums.push(`<i style="left:${at(d)}">${Math.abs(d)}°</i>`);
-    const handles = this._handles(name, view)
-      .map(
-        (role) => `<div class="grip ${this._waiting(role) ? "wait" : ""}" data-role="${role}" tabindex="0" role="slider"
-          aria-label="${esc(this._t(`limit_${role}`))}"></div>`,
-      )
-      .join("");
-    return `<div class="axis line is-${view.kind}" role="group" aria-label="${esc(this._t(name === "h" ? "m_horizontal" : "m_vertical"))}">
-        <div class="cap"><span>${esc(this._t(name === "h" ? "m_horizontal" : "m_vertical"))}</span><div class="vals" data-vals="${name}"></div></div>
-        <div class="track" data-axis="${name}"><div class="fill"></div>${handles}</div>
-        <div class="nums" aria-hidden="true">${nums.join("")}</div>
-      </div>`;
-  }
-
-  // The fixed parts of one scale; _paint() puts the values in.
-  _dial(name) {
-    const a = this._axis(name);
-    const view = this._view(name);
-    const ticks = [];
-    for (let d = a.min; d <= a.max; d += 5) {
-      const big = d % 30 === 0;
-      const [x1, y1] = point(a, a.r + 4, a.draw(d));
-      const [x2, y2] = point(a, a.r + (big ? 12 : 8), a.draw(d));
-      ticks.push(`<line class="tick ${big ? "big" : ""}" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`);
-      if (d % 15 === 0) {
-        // moved right by half a degree sign, so the digits sit on their tick
-        const [x, y] = point(a, a.r + (big ? 25 : 21), a.draw(d));
-        ticks.push(`<text class="num ${big ? "big" : ""}" x="${(x + 2).toFixed(1)}" y="${(y + (big ? 4 : 3)).toFixed(1)}">${Math.abs(d)}°</text>`);
-      }
-    }
-    const ends = [a.draw(a.min), a.draw(a.max)].sort((p, q) => p - q);
-    const zero = `M${xy(point(a, R0, a.draw(0)))} L${xy(point(a, a.r, a.draw(0)))}`;
-    const fan =
-      name === "h"
-        ? `<rect class="body" x="${a.cx - 22}" y="${a.cy - 9}" width="44" height="18" rx="9"/><path class="front" d="M${a.cx - 16},${a.cy + 9} h32"/>`
-        : `<path class="foot" d="M${a.cx},${a.cy + 22} v34 M${a.cx - 20},${a.cy + 56} h40"/>
-           <rect class="body" x="${a.cx - 9}" y="${a.cy - 22}" width="18" height="44" rx="9"/><path class="front" d="M${a.cx + 9},${a.cy - 16} v32"/>`;
-    const shape =
-      view.kind === "range"
-        ? `<path class="sector" data-p="sector"/><path class="arc" data-p="arc"/><text class="span" data-p="span"/>`
-        : view.kind === "ray"
-          ? `<path class="ray" data-p="ray"/>`
-          : "";
-    // tab order as on the screen: left before right, up before down
-    const roles = this._handles(name, view, name === "v");
-    const handles = roles
-      .map(
-        (role) => `<g class="handle ${this._waiting(role) ? "wait" : ""}" data-role="${role}" tabindex="0" role="slider"
-          aria-label="${esc(this._t(`limit_${role}`))}"><circle class="hit" r="24"/><circle class="knob" r="13"/><circle class="dot" r="4"/></g>`,
-      )
-      .join("");
-    return `<div class="axis is-${view.kind}" role="group" aria-label="${esc(this._t(name === "h" ? "from_above" : "from_side"))}">
-        <svg data-axis="${name}" viewBox="${a.view}"><g aria-hidden="true"><path class="field" d="${sectorPath(a, ...ends)}"/>${ticks.join("")}<path class="zero" d="${zero}"/>
-          ${shape}${fan}</g>${handles}</svg>
-        <div class="vals" data-vals="${name}"></div>
-      </div>`;
-  }
-
-  // Puts the current values into one scale. Runs on every step of a drag, so it
-  // only touches attributes: the handle under the finger has to stay in the page.
-  _paint(name) {
-    const a = this._axis(name);
-    const root = this.shadowRoot;
-    const svg = root.querySelector(`[data-axis="${name}"]`);
-    const vals = root.querySelector(`[data-vals="${name}"]`);
-    if (!svg) return;
-    this._paintHead();
-    const view = this._view(name);
-    // while a handle is held the page is not redrawn, even if the mode changes meanwhile
-    if (!svg.closest(".axis").classList.contains(`is-${view.kind}`)) return;
-    const line = svg.classList.contains("track");
-    const share = (d) => ((d - a.min) / (a.max - a.min)) * 100;
-    const part = (p) => svg.querySelector(`[data-p="${p}"]`);
-    const place = (role, value) => {
-      const g = svg.querySelector(`[data-role="${role}"]`);
-      if (!g) return;
-      const [x, y] = point(a, a.r, a.draw(value));
-      const [min, max] = this._range(role);
-      if (line) g.style.left = `${share(value)}%`;
-      else g.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
-      g.setAttribute("aria-valuemin", min);
-      g.setAttribute("aria-valuemax", max);
-      g.setAttribute("aria-valuenow", value);
-      g.setAttribute("aria-valuetext", this._where(name, value).join(" "));
-    };
-    const chip = (label, value, role) => `<span class="${this._waiting(role) ? "wait" : ""}"><i>${esc(label)}</i>${esc(value)}</span>`;
-
-    if (view.kind === "range") {
-      if (line) {
-        const fill = svg.querySelector(".fill").style;
-        fill.left = `${share(view.lo)}%`;
-        fill.width = `${share(view.hi) - share(view.lo)}%`;
-      } else {
-        const [from, to] = [a.draw(view.lo), a.draw(view.hi)].sort((p, q) => p - q);
-        part("sector").setAttribute("d", sectorPath(a, from, to));
-        part("arc").setAttribute("d", arcPath(a, a.r, from, to));
-        // a narrow sector has room for the number only further out
-        const [x, y] = point(a, to - from < 45 ? 84 : 74, (from + to) / 2);
-        part("span").setAttribute("x", (x + 3).toFixed(1));
-        part("span").setAttribute("y", (y + 8).toFixed(1));
-        part("span").textContent = `${view.hi - view.lo}°`;
-      }
-      place(a.lo, view.lo);
-      place(a.hi, view.hi);
-      const chips = [chip(...this._where(name, view.lo), a.lo), chip(...this._where(name, view.hi), a.hi)];
-      // left before right, up before down (on the slider down is left)
-      vals.innerHTML = (name === "h" || line ? chips : chips.reverse()).join("");
-    } else if (view.kind === "ray") {
-      if (!line) part("ray").setAttribute("d", `M${xy(point(a, R0, a.draw(view.at)))} L${xy(point(a, a.r, a.draw(view.at)))}`);
-      place(a.angle, view.at);
-      const [side, deg] = this._where(name, view.at);
-      vals.innerHTML = chip(this._t("direction"), view.at === 0 ? side : `${deg} ${side}`, a.angle);
-    } else {
-      vals.innerHTML = `<span class="empty">–</span>`;
-    }
-  }
-
-  // -15 → ["left", "15°"]
-  _where(name, value) {
-    const side = value === 0 ? `mid_${name}` : name === "h" ? (value < 0 ? "left" : "right") : value < 0 ? "down" : "up";
-    return [this._t(side), `${Math.abs(value)}°`];
-  }
+  // ---- styles ------------------------------------------------------------------
 
   _css() {
     return `
@@ -1457,6 +1232,7 @@ class DreoCard extends HTMLElement {
       .modes button.on::before { background: color-mix(in srgb, var(--primary-color) 24%, transparent); }
       .modes button.on ha-icon { color: var(--primary-color); }
       ha-card > * + * { margin-top: 4px; }
+      ha-card > .line, ha-card > .level { margin-top: 10px; }
 
       .speed { display: flex; align-items: center; gap: 12px; }
       .speed ha-icon { flex: none; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
@@ -1579,10 +1355,68 @@ class DreoCard extends HTMLElement {
       .dot { fill: var(--text-primary-color); }
       .handle:hover .knob, .handle.drag .knob { r: 15px; }
       .handle:focus-visible .hit { stroke: var(--primary-color); stroke-width: 2; r: 19px; }
+
+      /* humidifier: the device next to what can be set */
+      .main { display: grid; grid-template-columns: minmax(0, 46fr) minmax(0, 54fr); column-gap: 14px; row-gap: 4px; align-items: center; }
+      .main > .modes { grid-column: 1 / -1; }
+      .picture svg { max-width: 210px; }
+      .controls { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+      .shell, .glass, .panel { stroke: color-mix(in srgb, var(--primary-text-color) 26%, var(--card-background-color)); }
+      .shell { fill: color-mix(in srgb, var(--primary-text-color) 13%, var(--card-background-color)); }
+      .glass { fill: color-mix(in srgb, var(--primary-text-color) 8%, var(--card-background-color)); }
+      .panel { fill: var(--card-background-color); }
+      .strip { fill: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+      .now { fill: var(--primary-text-color); font-size: 25px; font-weight: 700; text-anchor: middle; font-variant-numeric: tabular-nums; }
+      .unit { font-size: 13px; font-weight: 400; }
+      .lit { fill: url(#lit); }
+      .lit-a { stop-color: var(--accent-color, var(--primary-color)); }
+      .lit-b { stop-color: color-mix(in srgb, var(--accent-color, var(--primary-color)) 45%, transparent); }
+      .edge { fill: var(--accent-color, var(--primary-color)); }
+      .picture .tick { opacity: .8; }
+      .picture .num { font-size: 13px; text-anchor: end; }
+      .fluid { fill: color-mix(in srgb, var(--accent-color, var(--primary-color)) 35%, transparent); }
+      .drop { fill: color-mix(in srgb, var(--primary-text-color) 30%, transparent); }
+      .drop.empty { fill: none; stroke: var(--error-color); stroke-width: 2.5; }
+      .cross { stroke: var(--error-color); stroke-width: 2.5; stroke-linecap: round; }
+      .holes { fill: color-mix(in srgb, var(--primary-text-color) 34%, transparent); }
+      .fog path { fill: none; stroke: color-mix(in srgb, var(--primary-text-color) 45%, transparent); stroke-width: 5; stroke-linecap: round; opacity: var(--much);
+        animation: fog 3.6s ease-in-out infinite alternate; }
+      .fog.warm path, .heat { stroke: var(--accent-color, var(--primary-color)); }
+      .heat { fill: none; stroke-width: 3; stroke-linecap: round; }
+      .fog path:nth-child(2) { animation-delay: -1.2s; }
+      .fog path:nth-child(3) { animation-delay: -2.4s; }
+      @keyframes fog { from { transform: translateY(3px); } to { transform: translateY(-3px); opacity: calc(var(--much) * .55); } }
+      .picture.off .lit, .picture.off .edge { opacity: .55; }
+      .level-line { stroke: var(--primary-color); stroke-width: 3; }
+      .arrows { fill: none; stroke: var(--text-primary-color); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .level.target { display: flex; align-items: center; justify-content: space-between; }
+      .level .power { flex: none; margin: 0; }
+      .level .power[disabled] { opacity: .35; cursor: default; }
+      .goal { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+      .goal span, .level .cap span { font-size: 13px; color: var(--secondary-text-color); }
+      .goal b { font-size: 26px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .level .cap { margin: 0; }
+      .level .cap b, .row b { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+      .water { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; color: var(--secondary-text-color); --mdc-icon-size: 18px; }
+      .water.empty { color: var(--error-color); font-weight: 600; }
+      .limits { margin-top: 8px; }
+      .ends { display: flex; justify-content: space-between; margin: -4px -14px 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+      .row b { margin-left: auto; }
+      .act { all: unset; box-sizing: border-box; position: relative; isolation: isolate; flex: none; min-height: 44px; padding: 0 12px; display: grid; place-items: center;
+        font-size: 13px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+      .act::before { content: ""; position: absolute; z-index: -1; inset: 6px 0; border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
+      .act.sure { color: var(--error-color); font-weight: 600; }
+      .act.sure::before { border-color: var(--error-color); }
+      .act:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; border-radius: 12px; }
       .wait { animation: wait 1s ease-in-out infinite alternate; }
       @keyframes wait { to { opacity: .45; } }
 
       @container (min-width: 520px) {
+        .main { grid-template-columns: 210px minmax(0, 1fr); column-gap: 28px; grid-template-rows: 1fr auto auto 1fr; }
+        .main > .modes { grid-area: 2 / 2; }
+        .main > .picture { grid-area: 1 / 1 / 5 / 2; }
+        .main > .controls { grid-area: 3 / 2; }
+        .main .level.target { justify-content: center; gap: 24px; }
         .axes.two { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
         .axes.two:has(.line) { gap: 28px; }
       }
@@ -1598,21 +1432,940 @@ class DreoCard extends HTMLElement {
         .head { grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 10px; }
         .dicon { width: 44px; height: 44px; --mdc-icon-size: 26px; }
         .status { font-size: 18px; }
+        .goal b { font-size: 18px; }
         .presets { display: grid; grid-template-columns: repeat(3, 1fr); }
         .presets button:nth-child(n)::before { border: 0; border-radius: 9px; inset: 6px 2px; }
       }
-      @media (prefers-reduced-motion: reduce) { .wait { animation: none; opacity: .6; } .knob, .grip::before { transition: none; } }
+      @media (prefers-reduced-motion: reduce) { .wait { animation: none; opacity: .6; } .knob, .grip::before { transition: none; } .fog path { animation: none; } }
     `;
   }
 }
 
+class DreoCard extends DreoBase {
+  static TYPE = "fan";
+  static ICON = "fan";
+  static ROLES = FAN_ROLES;
+  static PARTS = ["head", "name", "power", "speed", "preset", "modes", "scales", "light", "timer", "settings"];
+  static FOLDS = ["angles", "timer", "settings"];
+  static OPEN = ["angles"];
+  static WATCH = ["percentage", "preset_mode", "preset_modes", "oscillating", "supported_features", "temperature"];
+  static RUNNING = Object.keys(CAN);
+  static LOOK = ["angles", "scale", "slider"];
+  static STEP = 5;
+  static ICONS = { normal: "fan", natural: "leaf", sleep: "weather-night", auto: "fan-auto", turbo: "weather-windy", custom: "tune" };
+
+  constructor() {
+    super();
+    this._pending = {}; // role → { value, ready, sent, tries }: mode and angles on their way to the fan
+    this._lastSent = 0;
+  }
+
+  // ---- Lovelace API ------------------------------------------------------------
+
+  static getConfigForm() {
+    const form = super.getConfigForm();
+    form.schema.push({ name: "speeds", selector: { number: { min: 1, max: 100, mode: "box" } } });
+    return form;
+  }
+
+  // ---- values ------------------------------------------------------------------
+
+  _forget() {
+    super._forget();
+    this._pending = {};
+  }
+
+  _search() {
+    const dev = super._search();
+    // a mode made of two switches; without angles swinging on and off is all there is
+    if (dev) dev.pair = !dev.e.mode && !!dev.e.swing_h && !!dev.e.swing_v && !!(dev.e.left || dev.e.up);
+    return dev;
+  }
+
+  _reported(role) {
+    if (role in CAN) {
+      if (this._power !== "on") return null;
+      const { percentage, preset_mode, oscillating } = this._st("main").attributes;
+      if (role === "speed") return percentage ? Math.ceil((percentage * this._speeds) / 100) : null;
+      if (role === "swing") return oscillating == null ? null : oscillating ? "on" : "off";
+      return preset_mode ?? null;
+    }
+    if (role === "mode" && this._dev?.pair) {
+      const [h, v] = ["swing_h", "swing_v"].map((r) => this._st(r)?.state);
+      if (OFF.includes(h) || OFF.includes(v)) return null;
+      return Object.keys(MODES)[(h === "on" ? 1 : 0) + (v === "on" ? 2 : 0)];
+    }
+    return super._reported(role);
+  }
+
+  _value(role) {
+    const p = this._drag?.role === role ? null : this._pending[role];
+    return p ? p.value : super._value(role);
+  }
+
+  _can(what) {
+    return !!((this._st("main")?.attributes.supported_features || 0) & CAN[what]);
+  }
+
+  // Number of speeds; 100 (a plain percentage) for a model that is not known.
+  get _speeds() {
+    const step = Number(this._st("main")?.attributes.percentage_step);
+    return Number(this._config.speeds) || SPEEDS[this._dev?.model] || (step > 1 ? Math.round(100 / step) : 100);
+  }
+
+  // The axis with the limits of this model.
+  _axis(name) {
+    const a = AXES[name];
+    const ends = (key, roles, pick) => {
+      const all = roles.map((r) => Number(this._st(r)?.attributes?.[key])).filter(Number.isFinite);
+      return all.length ? pick(...all) : a[key];
+    };
+    return { ...a, min: ends("min", [a.lo, a.angle], Math.min), max: ends("max", [a.hi, a.angle], Math.max) };
+  }
+
+  // A handle stops short of its opposite limit.
+  _range(role) {
+    if (role === "speed") return [1, this._speeds, 1];
+    if (!AXIS_OF[role]) return super._range(role);
+    let [min, max, step] = this._limits(role, ...BOUNDS[role]);
+    const a = AXES[AXIS_OF[role]];
+    if (role === a.lo && this._value(a.hi) != null) max = Math.min(max, this._value(a.hi) - MIN_SPAN);
+    if (role === a.hi && this._value(a.lo) != null) min = Math.max(min, this._value(a.lo) + MIN_SPAN);
+    return [min, max, step];
+  }
+
+  // What one scale shows: { kind: "range", lo, hi } while it swings, { kind: "ray", at }
+  // for a fixed direction, "still" when the other axis swings alone and the fan does
+  // not tell where this one points, "none" without values (off, not reachable).
+  _view(name) {
+    const a = AXES[name];
+    if (this._power !== "on") return { kind: "none" };
+    const lo = this._value(a.lo);
+    const hi = this._value(a.hi);
+    const at = this._value(a.angle);
+    const mode = this._value("mode");
+    if (mode == null) return { kind: "none" };
+    // a mode this card does not know: go by what has values
+    const swings = MODES[mode.toLowerCase()]?.includes(name) ?? lo != null;
+    if (swings) return lo != null && hi != null ? { kind: "range", lo, hi } : { kind: "none" };
+    const other = !!MODES[mode.toLowerCase()]?.length;
+    // hass-dreo tells the fixed direction all the time, it only counts when nothing swings
+    if (at != null && !(this._dev.pair && other)) return { kind: "ray", at };
+    return { kind: other ? "still" : "none" };
+  }
+
+  // ---- dragging ----------------------------------------------------------------
+
+  // Drawing angle of the pointer around the center of its scale, null too close to it.
+  _pointerAngle(e, name) {
+    const track = this.shadowRoot.querySelector(`.track[data-axis="${name}"]`);
+    if (track) {
+      const { min, max } = this._axis(name);
+      const box = track.getBoundingClientRect();
+      // not far beyond the ends: _dragMove takes a jump of more than half a turn for the other way round
+      const part = Math.min(1.2, Math.max(-0.2, (e.clientX - box.left) / box.width));
+      return min + part * (max - min);
+    }
+    const svg = this.shadowRoot.querySelector(`svg[data-axis="${name}"]`);
+    const m = svg?.getScreenCTM();
+    if (!m) return null;
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+    const dx = p.x - AXES[name].cx;
+    const dy = AXES[name].cy - p.y;
+    return Math.hypot(dx, dy) < 12 ? null : (Math.atan2(dy, dx) * 180) / Math.PI;
+  }
+
+  // The angle is followed step by step, so passing behind the fan does not make the handle jump to the other end.
+  _grab(d, e) {
+    d.axis = AXIS_OF[d.role];
+    d.turned = 0;
+    d.last = this._pointerAngle(e, d.axis);
+  }
+
+  _follow(d, e) {
+    const angle = this._pointerAngle(e, d.axis);
+    if (angle == null) return null;
+    if (d.last != null) d.turned += (((angle - d.last) % 360) + 540) % 360 - 180;
+    d.last = angle;
+    return this._fit(d.role, d.start + d.turned);
+  }
+
+  // ---- sending -----------------------------------------------------------------
+
+  _choose(role, value, wait) {
+    // unlike the calls of the base, mode and angles are not done when the call returns
+    if (role === "mode" || AXIS_OF[role]) {
+      const blocked = role === "mode" && (this._power !== "on" || this._calls.power);
+      if (blocked || value === this._value(role)) return this._refresh();
+      return this._change(role, value, wait);
+    }
+    if (role === "power" && value !== this._value(role) && this._power !== "offline") this._pending = {};
+    super._choose(role, value, wait);
+  }
+
+  _service(role, value) {
+    if (role === "preset") return ["set_preset_mode", { preset_mode: value }];
+    if (role === "swing") return ["oscillate", { oscillating: value === "on" }];
+    // rounded down: the integration rounds up to the next speed
+    if (role === "speed") return ["set_percentage", { percentage: Math.max(1, Math.floor((value * 100) / this._speeds)) }];
+    return super._service(role, value);
+  }
+
+  _change(role, value, wait = 0) {
+    this._error = "";
+    this._pending[role] = { value, ready: Date.now() + wait, sent: 0, tries: 0 };
+    this._refresh();
+    this._pump();
+  }
+
+  // Sends the pending changes one after the other and watches them until the fan has them.
+  async _pump() {
+    if (this._pumping) return;
+    this._pumping = true;
+    try {
+      while (Object.keys(this._pending).length) {
+        const role = this._nextRole();
+        if (role) await this._send(role);
+        else {
+          await sleep(250);
+          this._settle();
+        }
+        // draws only what changed: a full redraw on every round would swallow taps
+        this._update();
+      }
+    } finally {
+      this._pumping = false;
+    }
+  }
+
+  // Angles first, a new mode last: it takes the entities of the old mode away.
+  _nextRole() {
+    const now = Date.now();
+    const fresh = this._sync();
+    for (const [role, p] of Object.entries(this._pending)) {
+      // switched off in the meantime: choosing a mode would switch the fan on again
+      const gone = this._power !== "on" || this._reported(role) == null || (role === "mode" && !fresh);
+      if (!p.sent && gone) delete this._pending[role];
+    }
+    const open = Object.entries(this._pending).filter(([, p]) => !p.sent);
+    const angles = open.filter(([role]) => role !== "mode");
+    const ready = angles.filter(([, p]) => p.ready <= now).map(([role]) => role);
+    // The integration pushes a limit away when it comes too close to the opposite one
+    // it knows. If both change, one of the two orders always keeps the distance.
+    const free = ready.find((role) => {
+      const a = AXES[AXIS_OF[role]];
+      if (role === a.angle) return true;
+      const other = role === a.lo ? a.hi : a.lo;
+      const p = this._pending[other];
+      const there = p?.sent ? p.value : this._reported(other);
+      const { value } = this._pending[role];
+      return there == null || (role === a.lo ? there - value : value - there) >= MIN_SPAN;
+    });
+    if (free) return free;
+    if (ready.length && ready.length === angles.length) return ready[0];
+    return angles.length ? undefined : open[0]?.[0];
+  }
+
+  // Waits until `test` holds, but not longer than `ms`.
+  async _until(test, ms) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+      this._sync();
+      if (test()) return true;
+    }
+    return false;
+  }
+
+  async _send(role) {
+    const p = this._pending[role];
+    const { e, pair } = this._dev;
+    p.sent = this._lastSent = Date.now();
+    p.tries += 1;
+    try {
+      if (role === "mode" && pair) await this._sendPair(p, e);
+      else if (role === "mode") await this._hass.callService("select", "select_option", { entity_id: e.mode, option: p.value });
+      else {
+        await this._hass.callService("number", "set_value", { entity_id: e[role], value: p.value });
+        if (pair) await this._until(() => this._reported(role) === p.value, GAP_MS);
+        else await sleep(GAP_MS);
+      }
+    } catch (err) {
+      this._failed(err);
+      if (this._pending[role] === p) delete this._pending[role];
+    }
+  }
+
+  // The mode as two switches. The integration works out the second from what the fan
+  // last reported, so the first has to be back before. Switching on comes first: the
+  // fan does not stop in between.
+  async _sendPair(p, e) {
+    const steps = ["h", "v"].map((axis) => [e[`swing_${axis}`], MODES[p.value].includes(axis) ? "on" : "off"]);
+    for (const [id, want] of steps.sort(([, a], [, b]) => (a === b ? 0 : a === "on" ? -1 : 1))) {
+      const there = () => this._hass.states[id]?.state === want;
+      if (there()) continue;
+      await this._hass.callService("switch", `turn_${want}`, { entity_id: id });
+      if (!(await this._until(there, RESEND_MS))) return;
+      // changed again or switched off in the meantime
+      if (this._pending.mode !== p || this._power !== "on") return;
+    }
+  }
+
+  _settle() {
+    const now = Date.now();
+    for (const [role, p] of Object.entries(this._pending)) {
+      if (!p.sent) continue;
+      const reported = this._reported(role);
+      const age = now - p.sent;
+      let over = false;
+      // taken off the page (pop-up closed) or without a value: nothing left to watch
+      if (!this.isConnected || (role !== "mode" && reported == null) || this._power !== "on") over = true;
+      else if (reported === p.value) over = role === "mode" || this._dev.pair || now - this._lastSent >= CONFIRM_MS;
+      else if (role !== "mode" && age >= RESEND_MS && p.tries < MAX_TRIES) p.sent = 0;
+      else if (age >= CONFIRM_MS) {
+        this._fail(this._t("not_taken"));
+        over = true;
+      }
+      if (over) delete this._pending[role];
+    }
+  }
+
+  // ---- rendering ---------------------------------------------------------------
+
+  // Not yet written, or written just now.
+  _waiting(role) {
+    const p = this._pending[role];
+    if (!p) return super._waiting(role);
+    return !p.sent || (role === "mode" || this._dev.pair ? this._reported(role) !== p.value : Date.now() - p.sent < GAP_MS);
+  }
+
+  _extra() {
+    return Object.entries(this._pending).map(([role, p]) => [role, p.value, this._waiting(role)]);
+  }
+
+  _body(power) {
+    const on = power === "on";
+    // a fan that is off has no values and must not be switched on by a stray tap
+    this._drawn = on && this._shows("scales") ? this._axes() : [];
+    const draw = (axis) => (this._config.angles === "slider" ? this._slider(axis) : this._dial(axis));
+    const angles = this._drawn.length
+      ? this._fold("angles", () => `<div class="axes ${this._drawn.length > 1 ? "two" : ""}">${this._drawn.map(draw).join("")}</div>`)
+      : "";
+    return [
+      on ? this._speed() + (this._can("preset") ? this._presets(this._st("main").attributes.preset_modes || []) : "") + this._modes() : "",
+      angles,
+      power === "offline" ? "" : this._light() + this._timer() + this._settings(),
+    ].join("");
+  }
+
+  _paintBody() {
+    if (this._open.angles) for (const axis of this._drawn) this._paint(axis);
+  }
+
+  // The large line: the speed, or that the fan is off.
+  _status() {
+    if (this._power !== "on") return this._t(this._power);
+    const now = this._value("speed");
+    if (!now) return this._t("on");
+    return this._speeds === 100 ? `${now} %` : this._t("level", { n: now });
+  }
+
+  // The line below: preset mode and how the fan swings.
+  _detail() {
+    if (this._power !== "on") return "";
+    const span = {};
+    for (const name of Object.keys(AXES)) {
+      const view = this._view(name);
+      if (view.kind === "range") span[name] = view.hi - view.lo;
+    }
+    const mode = this._value("mode") ?? { on: "swings", off: "fixed" }[this._value("swing")];
+    const key = Object.keys(span).join("");
+    const swing = key ? this._t(`swings_${key}`, span) : mode === "swings" || mode?.toLowerCase() === "fixed" ? this._t(mode.toLowerCase()) : "";
+    const preset = this._value("preset");
+    return [preset && this._known("p", preset), swing].filter(Boolean).join(" · ");
+  }
+
+  // What the fan measures, if it does.
+  _reading() {
+    if (this._power === "offline") return "";
+    const t = this._st("main")?.attributes.temperature;
+    if (typeof t !== "number") return "";
+    return `${t.toLocaleString(this._hass.language, { maximumFractionDigits: 1 })}\u00a0${this._hass.config?.unit_system?.temperature || "°C"}`;
+  }
+
+  _speed() {
+    if (!this._shows("speed") || !this._can("speed")) return "";
+    return this._bar("speed", "speedometer");
+  }
+
+  // The axes to show: those this model has entities for, without one that stands still
+  // and does not tell its direction.
+  _axes() {
+    return Object.keys(AXES).filter((name) => this._view(name).kind !== "still" && [AXES[name].lo, AXES[name].hi, AXES[name].angle].some((role) => this._dev.e[role]));
+  }
+
+  // The directions of an air circulator, just on and off for a fan that swings one way.
+  _modes() {
+    if (!this._shows("modes")) return "";
+    const order = Object.keys(MODES);
+    const rank = (o) => (order.includes(o.toLowerCase()) ? order.indexOf(o.toLowerCase()) : order.length);
+    const options = [...(this._dev.pair ? order : this._st("mode")?.attributes?.options || [])].sort((x, y) => rank(x) - rank(y));
+    const buttons = options.length
+      ? options.map((o) => this._button("mode", o, rank(o) < order.length ? this._t(`m_${o.toLowerCase()}`) : o, o === this._value("mode")))
+      : this._can("swing")
+        ? ["off", "on"].map((o) => this._button("swing", o, this._t(`s_${o}`), o === this._value("swing")))
+        : [];
+    return buttons.length ? this._group(this._t("modes"), buttons, options.length ? "" : "even") : "";
+  }
+
+  // Roles that can be set at the moment, from the lower to the upper limit.
+  _handles(name, view, reverse) {
+    const a = AXES[name];
+    if (view.kind === "ray") return [a.angle];
+    if (view.kind !== "range") return [];
+    return reverse ? [a.hi, a.lo] : [a.lo, a.hi];
+  }
+
+  // The plain form of one axis: a straight track, left/down to right/up.
+  _slider(name) {
+    const a = this._axis(name);
+    const view = this._view(name);
+    const at = (d) => `${(((d - a.min) / (a.max - a.min)) * 100).toFixed(2)}%`;
+    const nums = [];
+    for (let d = Math.ceil(a.min / 30) * 30; d <= a.max; d += 30) nums.push(`<i style="left:${at(d)}">${Math.abs(d)}°</i>`);
+    const handles = this._handles(name, view).map((role) => this._grip(role)).join("");
+    return `<div class="axis line is-${view.kind}" role="group" aria-label="${esc(this._t(name === "h" ? "m_horizontal" : "m_vertical"))}">
+        <div class="cap"><span>${esc(this._t(name === "h" ? "m_horizontal" : "m_vertical"))}</span><div class="vals" data-vals="${name}"></div></div>
+        <div class="track" data-axis="${name}"><div class="fill"></div>${handles}</div>
+        <div class="nums" aria-hidden="true">${nums.join("")}</div>
+      </div>`;
+  }
+
+  // The fixed parts of one scale; _paint() puts the values in.
+  _dial(name) {
+    const a = this._axis(name);
+    const view = this._view(name);
+    const ticks = [];
+    for (let d = a.min; d <= a.max; d += 5) {
+      const big = d % 30 === 0;
+      const [x1, y1] = point(a, a.r + 4, a.draw(d));
+      const [x2, y2] = point(a, a.r + (big ? 12 : 8), a.draw(d));
+      ticks.push(`<line class="tick ${big ? "big" : ""}" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`);
+      if (d % 15 === 0) {
+        // moved right by half a degree sign, so the digits sit on their tick
+        const [x, y] = point(a, a.r + (big ? 25 : 21), a.draw(d));
+        ticks.push(`<text class="num ${big ? "big" : ""}" x="${(x + 2).toFixed(1)}" y="${(y + (big ? 4 : 3)).toFixed(1)}">${Math.abs(d)}°</text>`);
+      }
+    }
+    const ends = [a.draw(a.min), a.draw(a.max)].sort((p, q) => p - q);
+    const zero = `M${xy(point(a, R0, a.draw(0)))} L${xy(point(a, a.r, a.draw(0)))}`;
+    const fan =
+      name === "h"
+        ? `<rect class="body" x="${a.cx - 22}" y="${a.cy - 9}" width="44" height="18" rx="9"/><path class="front" d="M${a.cx - 16},${a.cy + 9} h32"/>`
+        : `<path class="foot" d="M${a.cx},${a.cy + 22} v34 M${a.cx - 20},${a.cy + 56} h40"/>
+           <rect class="body" x="${a.cx - 9}" y="${a.cy - 22}" width="18" height="44" rx="9"/><path class="front" d="M${a.cx + 9},${a.cy - 16} v32"/>`;
+    const shape =
+      view.kind === "range"
+        ? `<path class="sector" data-p="sector"/><path class="arc" data-p="arc"/><text class="span" data-p="span"/>`
+        : view.kind === "ray"
+          ? `<path class="ray" data-p="ray"/>`
+          : "";
+    // tab order as on the screen: left before right, up before down
+    const roles = this._handles(name, view, name === "v");
+    const handles = roles
+      .map(
+        (role) => `<g class="handle ${this._waiting(role) ? "wait" : ""}" ${this._handle(role)}><circle class="hit" r="24"/><circle class="knob" r="13"/><circle class="dot" r="4"/></g>`,
+      )
+      .join("");
+    return `<div class="axis is-${view.kind}" role="group" aria-label="${esc(this._t(name === "h" ? "from_above" : "from_side"))}">
+        <svg data-axis="${name}" viewBox="${a.view}"><g aria-hidden="true"><path class="field" d="${sectorPath(a, ...ends)}"/>${ticks.join("")}<path class="zero" d="${zero}"/>
+          ${shape}${fan}</g>${handles}</svg>
+        <div class="vals" data-vals="${name}"></div>
+      </div>`;
+  }
+
+  // Puts the current values into one scale. Runs on every step of a drag, so it
+  // only touches attributes: the handle under the finger has to stay in the page.
+  _paint(name) {
+    const a = this._axis(name);
+    const root = this.shadowRoot;
+    const svg = root.querySelector(`[data-axis="${name}"]`);
+    const vals = root.querySelector(`[data-vals="${name}"]`);
+    if (!svg) return;
+    const view = this._view(name);
+    // while a handle is held the page is not redrawn, even if the mode changes meanwhile
+    if (!svg.closest(".axis").classList.contains(`is-${view.kind}`)) return;
+    const line = svg.classList.contains("track");
+    const share = (d) => ((d - a.min) / (a.max - a.min)) * 100;
+    const part = (p) => svg.querySelector(`[data-p="${p}"]`);
+    const place = (role, value) => {
+      const g = svg.querySelector(`[data-role="${role}"]`);
+      if (g) this._place(g, value, this._where(name, value).join(" "), line ? share(value) : point(a, a.r, a.draw(value)));
+    };
+    const chip = (label, value, role) => `<span class="${this._waiting(role) ? "wait" : ""}"><i>${esc(label)}</i>${esc(value)}</span>`;
+
+    if (view.kind === "range") {
+      if (line) {
+        const fill = svg.querySelector(".fill").style;
+        fill.left = `${share(view.lo)}%`;
+        fill.width = `${share(view.hi) - share(view.lo)}%`;
+      } else {
+        const [from, to] = [a.draw(view.lo), a.draw(view.hi)].sort((p, q) => p - q);
+        part("sector").setAttribute("d", sectorPath(a, from, to));
+        part("arc").setAttribute("d", arcPath(a, a.r, from, to));
+        // a narrow sector has room for the number only further out
+        const [x, y] = point(a, to - from < 45 ? 84 : 74, (from + to) / 2);
+        part("span").setAttribute("x", (x + 3).toFixed(1));
+        part("span").setAttribute("y", (y + 8).toFixed(1));
+        part("span").textContent = `${view.hi - view.lo}°`;
+      }
+      place(a.lo, view.lo);
+      place(a.hi, view.hi);
+      const chips = [chip(...this._where(name, view.lo), a.lo), chip(...this._where(name, view.hi), a.hi)];
+      // left before right, up before down (on the slider down is left)
+      vals.innerHTML = (name === "h" || line ? chips : chips.reverse()).join("");
+    } else if (view.kind === "ray") {
+      if (!line) part("ray").setAttribute("d", `M${xy(point(a, R0, a.draw(view.at)))} L${xy(point(a, a.r, a.draw(view.at)))}`);
+      place(a.angle, view.at);
+      const [side, deg] = this._where(name, view.at);
+      vals.innerHTML = chip(this._t("direction"), view.at === 0 ? side : `${deg} ${side}`, a.angle);
+    } else {
+      vals.innerHTML = `<span class="empty">–</span>`;
+    }
+  }
+
+  // -15 → ["left", "15°"]
+  _where(name, value) {
+    const side = value === 0 ? `mid_${name}` : name === "h" ? (value < 0 ? "left" : "right") : value < 0 ? "down" : "up";
+    return [this._t(side), `${Math.abs(value)}°`];
+  }
+}
+
+class DreoHumidifierCard extends DreoBase {
+  static TYPE = "humidifier";
+  static ICON = "air-humidifier";
+  static ROLES = HUMIDIFIER_ROLES;
+  static PARTS = ["head", "name", "power", "preset", "humidity", "target", "water", "light", "care", "timer", "settings"];
+  static FOLDS = ["care", "timer", "settings"];
+  static OPEN = [];
+  static LOOK = ["humidity", "picture", "slider"];
+  static STEP = 1;
+  static WATCH = ["mode", "available_modes", "humidity", "min_humidity", "max_humidity"];
+  static LIVE = ["humidity"];
+  static RUNNING = ["preset", "target", "mist", "warm"];
+  static SWITCHES = ["warm"];
+  // the mode stays until it is reported: which target counts depends on it
+  static KEEPS = ["preset"];
+  static ICONS = { normal: "weather-fog", manual: "weather-fog", auto: "water-percent", sleep: "weather-night" };
+
+  // ---- values ------------------------------------------------------------------
+
+  _click({ step, press, ...rest }) {
+    if (step) this._nudge("target", Number(step));
+    else if (press) this._press();
+    else super._click(rest);
+  }
+
+  _forget() {
+    super._forget();
+    this._ask(false);
+    this._sentMode = null; // { value, at }: sent, but not reported yet
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._ask(false);
+  }
+
+  _reported(role) {
+    if (this.constructor.RUNNING.includes(role) && this._power !== "on") return null;
+    if (role === "glow") return this._reported("bright") == null ? null : this._st("light").attributes.brightness > GLOW.low ? "high" : "low";
+    const { mode, humidity, current_humidity } = this._st("main")?.attributes || {};
+    if (role === "preset") return mode ?? null;
+    if (role === "target") return this._manual(mode) ? null : (humidity ?? null);
+    // hass-dreoverse has no entity for the mist, its target is the mist while the mode is manual
+    if (role === "mist" && !this._dev.e.mist) return this._manual(mode) && this._st("main").attributes.max_humidity === 100 ? (humidity ?? null) : null;
+    if (role === "humidity") return current_humidity ?? super._reported(role);
+    return super._reported(role);
+  }
+
+  _value(role) {
+    if (role !== "target" || this._drag?.role === role) return super._value(role);
+    const mode = this._value("preset");
+    const call = this._calls.target;
+    if (call?.mode === mode) return call.value;
+    const reported = this._reported("preset");
+    if (mode === reported || this._manual(mode)) return this._manual(mode) ? null : this._reported("target");
+    // The new mode is on its way and brings its own target.
+    if (mode?.toLowerCase() === "sleep") return this._reported("sleep");
+    return reported === "normal" ? this._st("main").attributes.humidity : null;
+  }
+
+  // Runs without a target.
+  _manual(mode) {
+    return ["normal", "manual"].includes(mode?.toLowerCase());
+  }
+
+  // Why it does not make mist although it is on: "empty", "reached" or nothing.
+  get _paused() {
+    if (this._reported("empty") === "on") return "empty";
+    return !this._manual(this._value("preset")) && this._reported("reached") === "yes" ? "reached" : "";
+  }
+
+  // The two limits of the light keep their distance.
+  _range(role) {
+    const { min_humidity, max_humidity } = this._st("main")?.attributes || {};
+    if (role === "target") return [min_humidity ?? 30, max_humidity ?? 90, 1];
+    // level 0 is not one the device offers
+    if (role === "mist") return this._dev.e.mist ? [1, this._limits(role, 0, 6)[1], 1] : [1, 100, 1];
+    if (role !== "low" && role !== "high") return super._range(role);
+    let [min, max, step] = this._limits(role, 15, 85);
+    if (role === "low" && this._value("high") != null) max = Math.min(max, this._value("high") - LIGHT_GAP);
+    if (role === "high" && this._value("low") != null) min = Math.max(min, this._value("low") + LIGHT_GAP);
+    return [min, max, step];
+  }
+
+  // Goes out as the target of the humidifier entity, so it counts for one mode only.
+  _aimed(role) {
+    return role === "target" || (role === "mist" && !this._dev.e.mist);
+  }
+
+  // ---- dragging ----------------------------------------------------------------
+
+  _dragStart(e) {
+    super._dragStart(e);
+    if (this._drag) this._drag.mode ??= this._value("preset");
+  }
+
+  _dragEnd(e, commit) {
+    const d = this._drag;
+    // the mode changed while the finger was down: the value was not meant for this one
+    super._dragEnd(e, commit && (!d || !this._aimed(d.role) || d.mode === this._value("preset")));
+  }
+
+  // Humidity at the pointer: up the display of the device or along a plain track.
+  _percentAt(e, role) {
+    const track = this.shadowRoot.querySelector(`[data-role="${role}"]`)?.closest(".track");
+    const box = (track || this.shadowRoot.querySelector(".strip"))?.getBoundingClientRect();
+    if (!box) return null;
+    return track ? ((e.clientX - box.left) / box.width) * 100 : ((box.bottom - e.clientY) / box.height) * 100;
+  }
+
+  _grab(d, e) {
+    // taken off center the handle must not jump
+    d.off = d.start - this._percentAt(e, d.role);
+  }
+
+  _follow(d, e) {
+    const at = this._percentAt(e, d.role);
+    return at == null ? null : this._fit(d.role, at + d.off);
+  }
+
+  // ---- sending -----------------------------------------------------------------
+
+  _choose(role, value, wait) {
+    // a value meant for another mode must not end up in this one
+    if (this._aimed(role) && this._calls[role] && this._calls[role].mode !== this._value("preset")) delete this._calls[role];
+    if (role === "power") this._sentMode = null;
+    super._choose(role, value, wait);
+  }
+
+  _about(role) {
+    return this._aimed(role) ? { mode: this._value("preset") } : {};
+  }
+
+  // The integration goes by the mode the device last reported: a target is written to that one,
+  // and choosing it again does nothing. So a target waits for the mode it is meant for, and a new
+  // mode for the one sent before and for a target that still belongs to the old one.
+  // The limits of the light must never come closer than allowed, not even in between.
+  _held(role) {
+    const { preset, low, high } = this._calls;
+    const now = this._reported("preset");
+    if (this._aimed(role)) {
+      if (this._calls[role].mode === now) return false;
+      if (!preset) delete this._calls[role]; // the mode did not come
+      return true;
+    }
+    if (role === "preset") {
+      const sent = this._sentMode;
+      if (sent && sent.value !== now && Date.now() - sent.at < CONFIRM_MS) return true;
+      return Object.entries(this._calls).some(([other, c]) => this._aimed(other) && !c.done && c.mode === now);
+    }
+    if (role === "low") return !!high && !high.done && this._reported("high") - low.value < LIGHT_GAP;
+    if (role === "high") return !!low && !low.done && high.value - this._reported("low") < LIGHT_GAP;
+    return false;
+  }
+
+  _taken(role, call, before) {
+    // gone with its mode, there is nothing left to compare
+    if (this._aimed(role) && call.mode !== this._reported("preset")) return true;
+    const taken = super._taken(role, call, before);
+    if (taken && role === "preset") this._sentMode = null;
+    return taken;
+  }
+
+  _failed(err) {
+    this._sentMode = null;
+    super._failed(err);
+  }
+
+  _loose(role) {
+    // a percentage that stands for one of a few levels
+    return super._loose(role) || (role === "mist" && !this._dev.e.mist);
+  }
+
+  _service(role, value) {
+    if (role === "preset") {
+      this._sentMode = { value, at: Date.now() };
+      return ["set_mode", { mode: value }];
+    }
+    if (role === "glow") return ["turn_on", { brightness: GLOW[value] }];
+    if (this._aimed(role)) return ["set_humidity", { humidity: value }];
+    return super._service(role, value);
+  }
+
+  // Asks once more: the count cannot be brought back.
+  async _press() {
+    const sure = this._asked;
+    this._ask(!sure);
+    this._update();
+    if (!sure) return;
+    try {
+      await this._hass.callService("button", "press", { entity_id: this._dev.e.reset });
+    } catch (err) {
+      this._failed(err);
+      this._update();
+    }
+  }
+
+  _ask(open) {
+    clearTimeout(this._askTimer);
+    this._asked = open;
+    if (!open) return;
+    this._askTimer = setTimeout(() => {
+      this._asked = false;
+      this._update();
+    }, ASK_MS);
+  }
+
+  // ---- rendering ---------------------------------------------------------------
+
+  _extra() {
+    return [this._asked, this._value("humidity") == null];
+  }
+
+  _body(power) {
+    if (power === "offline") return "";
+    const on = power === "on";
+    const modes = on && this._shows("preset") ? this._presets(this._st("main").attributes.available_modes || []) : "";
+    const picture = this._shows("humidity") && this._value("humidity") != null ? (this._config.humidity === "slider" ? "slider" : "picture") : "";
+    const controls = (on ? this._level(picture) : "") + this._water();
+    const main =
+      picture === "picture"
+        ? `<div class="main">${modes}${this._picture(power)}<div class="controls">${controls}</div></div>`
+        : `${modes}${picture ? this._track() : ""}${controls}`;
+    return [main, this._light(), this._care(), this._timer(), this._settings()].join("");
+  }
+
+  _status() {
+    if (this._power !== "on") return this._t(this._power);
+    return this._t(this._paused || "humidifies");
+  }
+
+  _detail() {
+    if (this._power === "off") return this._paused === "empty" ? this._t("empty") : "";
+    if (this._power !== "on") return "";
+    const preset = this._value("preset");
+    const target = this._value("target");
+    const mist = this._value("mist");
+    let level = target != null && this._t("up_to", { n: target });
+    if (this._manual(preset)) level = mist > 0 && (this._dev.e.mist ? this._t("mist_level", { n: mist }) : `${this._t("mist")} ${mist} %`);
+    return [preset && this._known("p", preset), level, this._value("warm") === "on" && this._t("warm_mist")].filter(Boolean).join(" · ");
+  }
+
+  // The humidity, unless the card shows it further down.
+  _reading() {
+    const now = this._power === "offline" ? null : this._value("humidity");
+    return now == null || this._shows("humidity") ? "" : `${now} %`;
+  }
+
+  // What the mode lets one set: the target or the amount of mist.
+  _level(picture) {
+    if (!this._shows("target")) return "";
+    if (this._manual(this._value("preset"))) {
+      const now = this._value("mist");
+      if (now == null) return "";
+      return `<div class="level"><div class="cap"><span>${esc(this._t("mist"))}</span><b data-info="mist"></b></div>${this._bar("mist")}</div>`;
+    }
+    const now = this._value("target");
+    if (now == null) return "";
+    // the slider has the target already
+    if (picture === "slider") return "";
+    const [min, max] = this._range("target");
+    const btn = (dir, icon) =>
+      `<button class="power" data-step="${dir}" ${(dir < 0 ? now <= min : now >= max) ? "disabled" : ""} aria-label="${esc(this._t(dir < 0 ? "less" : "more"))}"><ha-icon icon="mdi:${icon}"></ha-icon></button>`;
+    return `<div class="level target" role="group" aria-label="${esc(this._t("target"))}">${btn(-1, "minus")}<div class="goal ${this._waiting("target") ? "wait" : ""}">
+      <span>${esc(this._t("target"))}</span><b data-info="target" aria-live="polite"></b></div>${btn(1, "plus")}</div>`;
+  }
+
+  _water() {
+    const empty = this._reported("empty");
+    const tank = this._reported("tank");
+    if (!this._shows("water") || (empty == null && tank == null)) return "";
+    const text = empty === "on" ? this._t("refill") : tank != null ? this._t("tank", { n: tank }) : this._t("water_ok");
+    return `<div class="water ${empty === "on" ? "empty" : ""}"><ha-icon icon="mdi:${empty === "on" ? "water-alert" : "water-check"}"></ha-icon><span>${esc(text)}</span></div>`;
+  }
+
+  // The handle of the target, where there is one to set.
+  get _aims() {
+    return this._shows("target") && this._value("target") != null;
+  }
+
+  // The device itself. The lit strip on its front is the scale: filled up to the humidity
+  // of the room, with the target as a handle on it. _paintBody() puts the values in.
+  _picture(power) {
+    const on = power === "on";
+    const { x, w, top, bottom } = STRIP;
+    const marks = [30, 60, 90].map((n) => `<path class="tick" d="M${x - 24},${stripY(n)} h8"/><text class="num" x="${x - 28}" y="${stripY(n) + 4}">${n}</text>`).join("");
+    const holes = [];
+    for (let row = 0; row < 3; row++) for (let col = 0; col < 7 - (row % 2); col++) holes.push(`<circle cx="${117 + (row % 2) * 5 + col * 10}" cy="${224 + row * 8}" r="1.7"/>`);
+    const fog = on && !this._paused;
+    const warm = this._value("warm") === "on";
+    const mist = this._value("mist");
+    // only by hand is it known how much it makes
+    const part = this._manual(this._value("preset")) && mist != null ? mist / this._range("mist")[1] : 0.6;
+    const empty = this._reported("empty") === "on";
+    const tank = this._reported("tank");
+    const level = tank == null ? "" : `<rect class="fluid" x="118" y="${(206 - 1.26 * tank).toFixed(1)}" width="58" height="${(1.26 * tank).toFixed(1)}" rx="11"/>`;
+    return `<div class="picture ${power}"><svg viewBox="10 ${fog ? 0 : 42} 184 ${fog ? 264 : 222}" role="group" aria-label="${esc(this._t("humidity"))}">
+      <defs><linearGradient id="lit" x1="0" y1="1" x2="0" y2="0"><stop class="lit-a" offset="0"/><stop class="lit-b" offset="1"/></linearGradient>
+        <clipPath id="strip"><rect x="${x}" y="${top}" width="${w}" height="${bottom - top}" rx="8"/></clipPath></defs>
+      <g aria-hidden="true">
+        ${fog ? `<g class="fog ${warm ? "warm" : ""}" style="--much:${(0.35 + 0.65 * part).toFixed(2)}">${FOG.slice(0, part > 0.34 ? 3 : 1).map((d) => `<path d="${d}"/>`).join("")}</g>` : ""}
+        <path class="shell" d="M99,58 l5,-12 h26 l5,12 z"/>
+        <rect class="shell" x="44" y="56" width="146" height="204" rx="30"/>
+        <rect class="glass" x="116" y="74" width="62" height="134" rx="14"/>${level}
+        ${tank == null || empty ? `<path class="drop ${empty ? "empty" : ""}" d="M147,124 c-9,12 -13,18 -13,25 a13,13 0 0 0 26,0 c0,-7 -4,-13 -13,-25 z"/>` : ""}
+        ${empty ? `<path class="cross" d="M132,162 L162,122"/>` : ""}
+        ${warm ? `<path class="heat" d="${[135, 147, 159].map((at) => `M${at},194 c-5,-5 5,-9 0,-14 c-3,-4 0,-6 0,-7`).join(" ")}"/>` : ""}
+        <g class="holes">${holes.join("")}</g>
+        <rect class="panel" x="${x - 6}" y="69" width="${w + 12}" height="${bottom - 69 + 6}" rx="14"/>
+        <text class="now" x="${x + w / 2}" y="98"><tspan data-p="now"></tspan><tspan class="unit" dx="2">%</tspan></text>
+        <rect class="strip" x="${x}" y="${top}" width="${w}" height="${bottom - top}" rx="8"/>
+        <g clip-path="url(#strip)"><rect class="lit" x="${x}" width="${w}" data-p="lit"/><rect class="edge" x="${x}" width="${w}" height="2.5" data-p="edge"/></g>
+        ${marks}
+      </g>
+      ${
+        on && this._aims
+          ? `<g class="handle aim ${this._waiting("target") ? "wait" : ""}" ${this._handle("target", "vertical")}><circle class="hit" r="29"/><path class="level-line" d="M${-w / 2},0 h${w}"/>
+              <circle class="knob" r="13"/><path class="arrows" d="M-4,-2.5 l4,-4 l4,4 M-4,2.5 l4,4 l4,-4"/></g>`
+          : ""
+      }</svg></div>`;
+  }
+
+  // The plain form: a track with the humidity as a bar and the target as a handle.
+  _track() {
+    const aims = this._power === "on" && this._aims;
+    return `<div class="line"><div class="cap"><span>${esc(this._t("humidity"))}</span><div class="vals"><span data-info="humidity"></span>${
+      aims ? `<span class="${this._waiting("target") ? "wait" : ""}"><i>${esc(this._t("target"))}</i><b data-info="target"></b></span>` : ""
+    }</div></div>
+      <div class="track"><div class="fill" data-p="fill"></div>${aims ? this._grip("target") : ""}</div>
+      <div class="nums" aria-hidden="true">${[0, 30, 60, 90].map((n) => `<i style="left:${n}%">${n}</i>`).join("")}</div></div>`;
+  }
+
+  _info(key, text) {
+    for (const el of this.shadowRoot.querySelectorAll(`[data-info="${key}"]`)) el.textContent = text;
+  }
+
+  _paintSlides() {
+    super._paintSlides();
+    const n = this._value("mist");
+    this._info("mist", this._dev.e.mist ? this._t("speed_of", { n, max: this._range("mist")[1] }) : `${n} %`);
+  }
+
+  // Puts the values in, without a redraw while a handle is dragged or the humidity changes.
+  _paintBody() {
+    const root = this.shadowRoot;
+    const part = (p) => root.querySelector(`[data-p="${p}"]`);
+    const now = this._value("humidity");
+    if (part("lit")) {
+      part("now").textContent = now;
+      part("lit").setAttribute("y", stripY(now));
+      part("lit").setAttribute("height", STRIP.bottom - stripY(now));
+      part("edge").setAttribute("y", stripY(now));
+    }
+    if (part("fill")) part("fill").style.width = `${now}%`;
+    this._info("humidity", `${now} %`);
+    this._info("target", `${this._value("target")} %`);
+    for (const el of root.querySelectorAll("[data-role]")) {
+      const value = this._value(el.dataset.role);
+      if (value != null) this._place(el, value, `${value} %`, el.closest("svg") ? [STRIP.x + STRIP.w / 2, stripY(value)] : value);
+    }
+    if (part("shade")) {
+      const [low, high] = [this._value("low"), this._value("high")];
+      part("shade").style.left = `${low}%`;
+      part("shade").style.width = `${high - low}%`;
+      this._info("low", this._t("below", { n: low }));
+      this._info("high", this._t("above", { n: high }));
+    }
+  }
+
+  // ---- light and care ----------------------------------------------------------
+
+  // Knows two levels of brightness and no color of its own choosing.
+  get _plainLight() {
+    return String(this._st("light")?.attributes.supported_color_modes) === "brightness";
+  }
+
+  _lightInfo() {
+    if (!this._plainLight) return super._lightInfo();
+    const glow = this._value("light") === "on" && this._value("glow");
+    return glow ? this._t(`g_${glow}`) : "";
+  }
+
+  _lightRows() {
+    const rows = this._plainLight ? this._choice("glow", ["low", "high"], "g") : super._lightRows();
+    const shade = this._reported("shade") != null ? this._choice("shade", this._st("shade").attributes.options || [], "a") : "";
+    return rows + shade + this._shadeLimits();
+  }
+
+  // The color of the light tells the humidity. Where it changes is up to the user.
+  _shadeLimits() {
+    if (this._value("low") == null || this._value("high") == null || (this._value("shade") ?? "humidity") !== "humidity") return "";
+    return `<div class="line limits"><div class="cap"><span class="label">${esc(this._t("shows_humidity"))}</span></div>
+      <div class="track"><div class="fill" data-p="shade"></div>${this._grip("low")}${this._grip("high")}</div>
+      <div class="ends"><span data-info="low"></span><span data-info="high"></span></div></div>`;
+  }
+
+  _care() {
+    if (!this._shows("care")) return "";
+    const filter = this._reported("filter");
+    const used = this._reported("used");
+    const { reset } = this._dev.e;
+    const can = reset && filter < 100 && this._hass.states[reset]?.state !== "unavailable";
+    const rows = [
+      filter != null &&
+        `<div class="row"><span>${esc(this._t("filter"))}</span><b>${filter} %${this._reported("filter_on") === "inactive" ? ` · ${esc(this._t("not_in_use"))}` : ""}</b>${
+          can ? `<button class="act ${this._asked ? "sure" : ""}" data-press="reset"><span>${esc(this._t(this._asked ? "sure" : "reset"))}</span></button>` : ""
+        }</div>`,
+      used != null && `<div class="row"><span>${esc(this._t("since_cleaning"))}</span><b>${used.toLocaleString(this._hass.language)} ${esc(this._st("used").attributes.unit_of_measurement || "h")}</b></div>`,
+    ].filter(Boolean);
+    return rows.length ? this._fold("care", () => rows.join(""), filter != null ? `${this._t("filter")} ${filter} %` : "") : "";
+  }
+}
+
 customElements.define("dreo-card", DreoCard);
+customElements.define("dreo-humidifier-card", DreoHumidifierCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: "dreo-card",
   name: "Dreo Fan",
   description: "Power, speed, mode, oscillation, light and timer of a Dreo fan or air circulator, with the swing range on readable scales, set by dragging.",
+  preview: true,
+});
+window.customCards.push({
+  type: "dreo-humidifier-card",
+  name: "Dreo Humidifier",
+  description: "Humidity and target on a picture of a Dreo humidifier, with mode, mist, water level, light, timer and care.",
   preview: true,
 });
 

@@ -1,4 +1,8 @@
 # Changelog
 
+## 0.2.0
+- New card for Dreo humidifiers (`custom:dreo-humidifier-card`): humidity and target, mode, mist level, warm mist, water level, light, care, timer and settings
+- Fans: effect speed of the light with hass-dreo, once the integration offers it
+
 ## 0.1.0
 - First version: power, speed, mode, oscillation with angles, light, timer and settings of Dreo fans and air circulators, with hass-dreo or hass-dreoverse
