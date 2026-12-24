@@ -11,7 +11,7 @@
  * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.2.1";
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
@@ -1381,7 +1381,10 @@ class DreoBase extends HTMLElement {
       .holes { fill: color-mix(in srgb, var(--primary-text-color) 34%, transparent); }
       .fog path { fill: none; stroke: color-mix(in srgb, var(--primary-text-color) 45%, transparent); stroke-width: 5; stroke-linecap: round; opacity: var(--much);
         animation: fog 3.6s ease-in-out infinite alternate; }
-      .fog.warm path, .heat { stroke: var(--accent-color, var(--primary-color)); }
+      .warm { --heat: var(--state-climate-heat-color, var(--orange-color)); }
+      .warm .fog path, .heat { stroke: var(--heat); }
+      .warm .glass { fill: color-mix(in srgb, var(--heat) 22%, var(--card-background-color)); stroke: color-mix(in srgb, var(--heat) 60%, transparent); }
+      .warm .drop:not(.empty) { fill: var(--heat); }
       .heat { fill: none; stroke-width: 3; stroke-linecap: round; }
       .fog path:nth-child(2) { animation-delay: -1.2s; }
       .fog path:nth-child(3) { animation-delay: -2.4s; }
@@ -2235,11 +2238,11 @@ class DreoHumidifierCard extends DreoBase {
     const empty = this._reported("empty") === "on";
     const tank = this._reported("tank");
     const level = tank == null ? "" : `<rect class="fluid" x="118" y="${(206 - 1.26 * tank).toFixed(1)}" width="58" height="${(1.26 * tank).toFixed(1)}" rx="11"/>`;
-    return `<div class="picture ${power}"><svg viewBox="10 ${fog ? 0 : 42} 184 ${fog ? 264 : 222}" role="group" aria-label="${esc(this._t("humidity"))}">
+    return `<div class="picture ${power} ${warm ? "warm" : ""}"><svg viewBox="10 ${fog ? 0 : 42} 184 ${fog ? 264 : 222}" role="group" aria-label="${esc(this._t("humidity"))}">
       <defs><linearGradient id="lit" x1="0" y1="1" x2="0" y2="0"><stop class="lit-a" offset="0"/><stop class="lit-b" offset="1"/></linearGradient>
         <clipPath id="strip"><rect x="${x}" y="${top}" width="${w}" height="${bottom - top}" rx="8"/></clipPath></defs>
       <g aria-hidden="true">
-        ${fog ? `<g class="fog ${warm ? "warm" : ""}" style="--much:${(0.35 + 0.65 * part).toFixed(2)}">${FOG.slice(0, part > 0.34 ? 3 : 1).map((d) => `<path d="${d}"/>`).join("")}</g>` : ""}
+        ${fog ? `<g class="fog" style="--much:${(0.35 + 0.65 * part).toFixed(2)}">${FOG.slice(0, part > 0.34 ? 3 : 1).map((d) => `<path d="${d}"/>`).join("")}</g>` : ""}
         <path class="shell" d="M99,58 l5,-12 h26 l5,12 z"/>
         <rect class="shell" x="44" y="56" width="146" height="204" rx="30"/>
         <rect class="glass" x="116" y="74" width="62" height="134" rx="14"/>${level}

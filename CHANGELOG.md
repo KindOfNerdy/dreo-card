@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1
+- Humidifiers: warm mist stands out in the picture, in the heating color of the theme
+
 ## 0.2.0
 - New card for Dreo humidifiers (`custom:dreo-humidifier-card`): humidity and target, mode, mist level, warm mist, water level, light, care, timer and settings
 - Fans: effect speed of the light with hass-dreo, once the integration offers it
