@@ -2,6 +2,8 @@
 
 [![GitHub stars](https://img.shields.io/github/stars/KindOfNerdy/dreo-card?style=social)](https://github.com/KindOfNerdy/dreo-card)
 
+> **Built with AI.** The code and docs of this card are written with AI. I test it on my own Dreo fans and humidifier.
+
 Two Lovelace cards for Dreo devices: one for fans and air circulators, one for humidifiers. Everything the device can do in one place, from power and mode to light and timer. Colors, fonts and texts follow your Home Assistant theme and language (English and German included). Unofficial; not affiliated with or endorsed by Dreo, product names are trademarks of their respective owners.
 
 <img src="docs/screenshot-en.png" alt="An air circulator with its angles as a graphic, one with sliders and the light on, and a fan that only swings sideways" width="640">
