@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.2
+- Fixed: with hass-dreo, changing something and right back again (on/off, mode, speed, light, switches, timer) could leave the device on the first choice
+
 ## 0.2.1
 - Humidifiers: warm mist stands out in the picture, in the heating color of the theme
 

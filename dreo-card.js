@@ -11,7 +11,7 @@
  * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.2.1";
+const CARD_VERSION = "0.2.2";
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
@@ -455,6 +455,8 @@ class DreoBase extends HTMLElement {
     this._uids = null; // entity_id → unique_id, once read from the registry
     this._registry = null; // hass.entities the unique_ids were read for
     this._calls = {}; // role → { value, … }: changes on their way to the device
+    this._sent = {}; // role → { value, before, at, mode }: what went out last
+    this._no = 0; // counts the changes, for their order
     this._drag = null; // { role, value, … } while a handle or a bar is being dragged
 
     const root = this.shadowRoot;
@@ -546,6 +548,7 @@ class DreoBase extends HTMLElement {
 
   _forget() {
     this._calls = {};
+    this._sent = {};
   }
 
   set hass(hass) {
@@ -821,18 +824,23 @@ class DreoBase extends HTMLElement {
     if (running && !running.done) {
       running.value = value;
       running.ready = Date.now() + wait;
+      running.no = ++this._no;
       return this._refresh();
     }
-    for (const [other, c] of Object.entries(this._calls)) if (c.done && !this.constructor.KEEPS.includes(other)) delete this._calls[other];
-    const call = (this._calls[role] = { value, ready: Date.now() + wait, ...this._about(role) });
+    for (const [other, c] of Object.entries(this._calls)) {
+      if (!c.done || this.constructor.KEEPS.includes(other)) continue;
+      // without it the card would show the old state again until the report is there
+      if (this._unreported(other, RESEND_MS)) c.quiet = true;
+      else delete this._calls[other];
+    }
+    const call = (this._calls[role] = { value, ready: Date.now() + wait, no: ++this._no, ...this._about(role) });
     const mine = () => this._calls[role] === call;
-    const before = this._reported(role);
     const target = this._target(role);
     this._error = "";
     this._refresh();
+    let out;
     try {
-      let sent;
-      while (mine() && sent !== call.value) {
+      while (mine() && out?.value !== call.value) {
         const left = call.ready - Date.now();
         if (left > 0) {
           await sleep(left);
@@ -842,26 +850,29 @@ class DreoBase extends HTMLElement {
           await this._sending;
           continue;
         }
-        if (this._held(role)) {
+        if (this._held(role) || this._behind(role, call)) {
           await sleep(100);
           this._sync();
           continue;
         }
-        sent = call.value;
-        const [service, data] = this._service(role, sent);
+        call.back = false;
+        out = this._sent[role] = { value: call.value, before: this._reported(role), at: Date.now(), mode: call.mode };
+        const [service, data] = this._service(role, out.value);
         const run = this._hass.callService(target.split(".")[0], service, { entity_id: target, ...data });
         this._sending = run.then(() => {}, () => {}).then(() => (this._sending = null));
         await run;
       }
       call.done = true;
       this._update();
-      const taken = () => this._taken(role, call, before);
+      const taken = () => this._taken(role, out);
       for (let t = 0; t < CONFIRM_MS && mine() && !taken(); t += 250) await sleep(250);
       // off the page, or off in the meantime, the card cannot tell
       const known = this.constructor.RUNNING.includes(role) ? this._power === "on" : this._reported(role) != null;
-      const visible = this.isConnected && known && !this._loose(role);
-      if (mine() && visible && !taken()) this._fail(this._t("not_taken"));
+      const visible = this.isConnected && known && !call.quiet && !this._loose(role) && !this._near(role, this._reported(role), call.value);
+      if (mine() && taken()) delete this._sent[role];
+      else if (mine() && visible) this._fail(this._t("not_taken"));
     } catch (err) {
+      if (this._sent[role] === out) delete this._sent[role];
       if (mine()) this._failed(err);
     }
     if (mine()) delete this._calls[role];
@@ -875,22 +886,58 @@ class DreoBase extends HTMLElement {
     return !!fresh;
   }
 
-  // What else to remember of a change, and whether it has to wait for another one.
+  // What else to remember of a change.
   _about() {
     return {};
   }
 
-  _held() {
-    return false;
+  // Whether a change has to wait.
+  _held(role) {
+    return this._back(role);
   }
 
-  _taken(role, call, before) {
+  // The integration sends nothing when a value is the one the device last reported. So the way
+  // back waits until the device has reported what was sent before.
+  _back(role) {
+    const { value } = this._calls[role];
     const now = this._reported(role);
-    if (now === call.value) return true;
+    if (!this._loose(role)) return (value === now || this._near(role, value, now)) && this._unreported(role, RESEND_MS);
+    // Which level a brightness ends up at only the integration knows: it is no way back
+    // as long as it moves on in the same direction.
+    const sent = this._sent[role];
+    return !!sent && (value - sent.value) * (sent.value - now) <= 0 && this._unreported(role, GAP_MS);
+  }
+
+  // What was chosen after a way back must not overtake it: a mode may bring its own speed.
+  _behind(role, call) {
+    const group = [this.constructor.RUNNING, LIGHT].find((roles) => roles.includes(role)) || [];
+    return group.some((other) => {
+      const c = this._calls[other];
+      if (!c || c.done || c.no >= call.no) return false;
+      c.back ||= this._back(other);
+      return c.back;
+    });
+  }
+
+  // Sent less than `ms` ago and not reported yet.
+  _unreported(role, ms) {
+    const sent = this._sent[role];
+    return !!sent && Date.now() - sent.at < ms && !this._taken(role, sent);
+  }
+
+  // The color comes back rounded.
+  _near(role, a, b) {
+    return role === "hue" && Math.abs(((a - b + 540) % 360) - 180) <= 5;
+  }
+
+  _taken(role, { value, before }) {
+    const now = this._reported(role);
+    if (now === value) return true;
     if (this._loose(role)) return now !== before;
     // the minutes may already be running
-    if (role.startsWith("timer")) return call.value > 0 && now > 0 && now <= call.value && now !== before;
-    return role === "hue" && Math.abs(((now - call.value + 540) % 360) - 180) <= 5;
+    if (role.startsWith("timer")) return value > 0 && now > 0 && now <= value && now !== before;
+    // a small step of the color is close enough from the start
+    return this._near(role, now, value) && now !== before;
   }
 
   // The device knows only some levels, so any change will do.
@@ -1970,7 +2017,6 @@ class DreoHumidifierCard extends DreoBase {
   _forget() {
     super._forget();
     this._ask(false);
-    this._sentMode = null; // { value, at }: sent, but not reported yet
   }
 
   disconnectedCallback() {
@@ -2067,7 +2113,7 @@ class DreoHumidifierCard extends DreoBase {
   _choose(role, value, wait) {
     // a value meant for another mode must not end up in this one
     if (this._aimed(role) && this._calls[role] && this._calls[role].mode !== this._value("preset")) delete this._calls[role];
-    if (role === "power") this._sentMode = null;
+    if (role === "power") delete this._sent.preset;
     super._choose(role, value, wait);
   }
 
@@ -2075,9 +2121,9 @@ class DreoHumidifierCard extends DreoBase {
     return this._aimed(role) ? { mode: this._value("preset") } : {};
   }
 
-  // The integration goes by the mode the device last reported: a target is written to that one,
-  // and choosing it again does nothing. So a target waits for the mode it is meant for, and a new
-  // mode for the one sent before and for a target that still belongs to the old one.
+  // The integration writes a target to the mode the device last reported. So a target waits for
+  // the mode it is meant for, and a new mode for the one sent before and for a target that still
+  // belongs to the old one.
   // The limits of the light must never come closer than allowed, not even in between.
   _held(role) {
     const { preset, low, high } = this._calls;
@@ -2088,26 +2134,26 @@ class DreoHumidifierCard extends DreoBase {
       return true;
     }
     if (role === "preset") {
-      const sent = this._sentMode;
-      if (sent && sent.value !== now && Date.now() - sent.at < CONFIRM_MS) return true;
+      if (this._unreported(role, CONFIRM_MS)) return true;
       return Object.entries(this._calls).some(([other, c]) => this._aimed(other) && !c.done && c.mode === now);
     }
-    if (role === "low") return !!high && !high.done && this._reported("high") - low.value < LIGHT_GAP;
-    if (role === "high") return !!low && !low.done && high.value - this._reported("low") < LIGHT_GAP;
-    return false;
+    if (role === "low" && high && !high.done && this._reported("high") - low.value < LIGHT_GAP) return true;
+    if (role === "high" && low && !low.done && high.value - this._reported("low") < LIGHT_GAP) return true;
+    return this._back(role);
   }
 
-  _taken(role, call, before) {
+  // Targets are taken at once and go by their mode, not by the order.
+  _back(role) {
+    return !this._aimed(role) && super._back(role);
+  }
+
+  _behind(role, call) {
+    return !this._aimed(role) && super._behind(role, call);
+  }
+
+  _taken(role, sent) {
     // gone with its mode, there is nothing left to compare
-    if (this._aimed(role) && call.mode !== this._reported("preset")) return true;
-    const taken = super._taken(role, call, before);
-    if (taken && role === "preset") this._sentMode = null;
-    return taken;
-  }
-
-  _failed(err) {
-    this._sentMode = null;
-    super._failed(err);
+    return (this._aimed(role) && sent.mode !== this._reported("preset")) || super._taken(role, sent);
   }
 
   _loose(role) {
@@ -2116,10 +2162,7 @@ class DreoHumidifierCard extends DreoBase {
   }
 
   _service(role, value) {
-    if (role === "preset") {
-      this._sentMode = { value, at: Date.now() };
-      return ["set_mode", { mode: value }];
-    }
+    if (role === "preset") return ["set_mode", { mode: value }];
     if (role === "glow") return ["turn_on", { brightness: GLOW[value] }];
     if (this._aimed(role)) return ["set_humidity", { humidity: value }];
     return super._service(role, value);
