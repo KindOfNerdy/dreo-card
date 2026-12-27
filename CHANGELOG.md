@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- The cards no longer flicker while you use them
+- Brightness has a handle
+- Brightness (while the light breathes) and effect speed (while it is constant) are grayed out, nothing jumps any more
+
 ## 0.2.2
 - Fixed: with hass-dreo, changing something and right back again (on/off, mode, speed, light, switches, timer) could leave the device on the first choice
 

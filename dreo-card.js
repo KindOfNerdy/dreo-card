@@ -11,7 +11,7 @@
  * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.2.2";
+const CARD_VERSION = "0.2.3";
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
@@ -414,6 +414,44 @@ const toRgb = (hue) => {
   if (hue === "white") return [255, 255, 255];
   const f = (n) => Math.round(255 * Math.min(1, Math.max(0, Math.abs(((hue / 60 + n) % 6) - 3) - 1)));
   return [f(0), f(4), f(2)];
+};
+
+// ---- redrawing ---------------------------------------------------------------
+
+const alike = (a, b) => a.nodeName === b.nodeName && a.getAttribute?.("key") === b.getAttribute?.("key");
+
+// Makes the content of `box` the same as that of `next` and keeps every element that stays.
+// Icons load each time they are created, so a card that is built anew on every change flickers.
+const morph = (box, next) => {
+  let old = box.firstChild;
+  for (const el of [...next.childNodes]) {
+    let hit = old;
+    while (hit && !alike(hit, el)) hit = hit.nextSibling;
+    if (!hit) {
+      box.insertBefore(el, old);
+      continue;
+    }
+    while (old !== hit) {
+      const gone = old;
+      old = old.nextSibling;
+      gone.remove();
+    }
+    old = hit.nextSibling;
+    if (hit.nodeType !== Node.ELEMENT_NODE) {
+      if (hit.nodeValue !== el.nodeValue) hit.nodeValue = el.nodeValue;
+      continue;
+    }
+    // elements of Home Assistant may have added something of their own
+    const foreign = el.localName.includes("-");
+    if (!foreign) for (const { name } of [...hit.attributes]) if (!el.hasAttribute(name)) hit.removeAttribute(name);
+    for (const { name, value } of el.attributes) if (hit.getAttribute(name) !== value) hit.setAttribute(name, value);
+    if (!foreign || el.firstChild) morph(hit, el);
+  }
+  while (old) {
+    const gone = old;
+    old = old.nextSibling;
+    gone.remove();
+  }
 };
 
 // ---- drawing helpers ---------------------------------------------------------
@@ -990,6 +1028,13 @@ class DreoBase extends HTMLElement {
   // Runs after every redraw.
   _paintBody() {}
 
+  // An element that may come or go tells with `key` which one it is.
+  _draw(html) {
+    const next = document.createElement("template");
+    next.innerHTML = html;
+    morph(this._box, next.content);
+  }
+
   _update() {
     if (!this._config || this._drag) return;
     const hass = this._hass;
@@ -1019,16 +1064,16 @@ class DreoBase extends HTMLElement {
     this._live = live;
 
     if (!dev) {
-      this._box.innerHTML = `<ha-card><div class="note">${esc(this._t(`no_${TYPE}`))}</div></ha-card>`;
+      this._draw(`<ha-card><div class="note">${esc(this._t(`no_${TYPE}`))}</div></ha-card>`);
       return;
     }
     // keyboard users keep their place
     const focus = this.shadowRoot.activeElement?.dataset;
     const power = this._power;
-    const err = this._error ? `<div class="msg" role="alert">${esc(this._error)}</div>` : "";
+    const err = this._error ? `<div class="msg" role="alert" key="msg">${esc(this._error)}</div>` : "";
     const parts = this._body(power);
     const head = this._shows("head") || !parts ? this._head(power) : "";
-    this._box.innerHTML = `<ha-card>${head}${err}${parts}</ha-card>`;
+    this._draw(`<ha-card>${head}${err}${parts}</ha-card>`);
     this._paintSlides();
     this._paintBody();
     // the first data attribute tells what a control is for
@@ -1065,10 +1110,11 @@ class DreoBase extends HTMLElement {
   }
 
   // A bar set by tapping or sliding across, one block per level unless there are too many.
-  _bar(role, icon = "", after = "") {
+  // `off` keeps its place while it has nothing to set.
+  _bar(role, icon = "", after = "", off = false) {
     const [min, max] = this._range(role);
-    const inner = role === "hue" ? `<i class="thumb"></i>` : max <= MAX_BLOCKS ? "<i></i>".repeat(max) : `<i class="bar"></i>`;
-    return `<div class="speed ${this._waiting(role) ? "wait" : ""}">${icon && `<ha-icon icon="mdi:${icon}"></ha-icon>`}
+    const inner = role === "hue" ? `<i class="thumb"></i>` : max <= MAX_BLOCKS ? "<i></i>".repeat(max) : `<i class="bar"></i><i class="thumb"></i>`;
+    return `<div class="speed ${this._waiting(role) ? "wait" : ""}" key="${role}" ${off ? "inert" : ""}>${icon && `<ha-icon icon="mdi:${icon}"></ha-icon>`}
       <div class="slide" data-slide="${role}" role="slider" tabindex="0" aria-label="${esc(this._t(role))}" aria-valuemin="${min}" aria-valuemax="${max}">${inner}</div>${after}</div>`;
   }
 
@@ -1097,20 +1143,21 @@ class DreoBase extends HTMLElement {
     for (const bar of this.shadowRoot.querySelectorAll("[data-slide]")) {
       const role = bar.dataset.slide;
       const [min, max] = this._range(role);
-      const value = this._value(role);
+      const value = role === "bright" ? this._bright : this._value(role);
       const now = Number(value) || 0;
       if (value == null || now < min || value === "white") bar.removeAttribute("aria-valuenow");
       else bar.setAttribute("aria-valuenow", now);
       const text =
         value == null ? "–" : value === "white" ? this._t("white") : role === "hue" ? `${now}°` : max === 100 ? `${now} %` : this._t("speed_of", { n: now, max });
       bar.setAttribute("aria-valuetext", text);
-      const first = bar.firstElementChild;
-      if (role === "hue") {
-        first.hidden = value == null || value === "white";
-        first.style.left = `${(now / max) * 100}%`;
-        first.style.setProperty("--hue", now);
-      } else if (first.classList.contains("bar")) first.style.width = `${(now / max) * 100}%`;
-      else [...bar.children].forEach((el, i) => el.classList.toggle("on", i < now));
+      const thumb = bar.querySelector(".thumb");
+      if (thumb) {
+        const at = `${(now / max) * 100}%`;
+        thumb.hidden = value == null || value === "white";
+        thumb.style.left = at;
+        if (role === "hue") thumb.style.setProperty("--hue", now);
+        else bar.firstElementChild.style.width = at;
+      } else [...bar.children].forEach((el, i) => el.classList.toggle("on", i < now));
     }
     const info = this.shadowRoot.querySelector('[data-info="light"]');
     if (info) info.textContent = this._lightInfo();
@@ -1118,7 +1165,7 @@ class DreoBase extends HTMLElement {
   }
 
   _button(kind, value, label, on, icon) {
-    return `<button data-${kind}="${esc(value)}" class="${on ? "on" : ""} ${on && this._waiting(kind) ? "wait" : ""}" aria-pressed="${on}">${
+    return `<button key="${esc(value)}" data-${kind}="${esc(value)}" class="${on ? "on" : ""} ${on && this._waiting(kind) ? "wait" : ""}" aria-pressed="${on}">${
       icon ? `<ha-icon icon="mdi:${icon}"></ha-icon>` : ""
     }<span>${esc(label)}</span></button>`;
   }
@@ -1128,7 +1175,7 @@ class DreoBase extends HTMLElement {
   // `inner` is a function, so that a closed section costs nothing.
   _fold(key, inner, info = "") {
     const open = this._open[key];
-    return `<div class="fold"><button class="fold-toggle" data-fold="${key}" aria-expanded="${open}">${this._title(key, info)}<ha-icon icon="mdi:chevron-${
+    return `<div class="fold" key="${key}"><button class="fold-toggle" data-fold="${key}" aria-expanded="${open}">${this._title(key, info)}<ha-icon icon="mdi:chevron-${
       open ? "up" : "down"
     }"></ha-icon></button>${open ? `<div class="fold-body">${inner()}</div>` : ""}</div>`;
   }
@@ -1164,8 +1211,8 @@ class DreoBase extends HTMLElement {
     return String(effect).toLowerCase() === "breath";
   }
 
-  _group(label, buttons, kind = "") {
-    return `<div class="modes ${kind}" role="group" aria-label="${esc(label)}">${buttons.join("")}</div>`;
+  _group(label, buttons, kind = "", off = false) {
+    return `<div class="modes ${kind}" role="group" aria-label="${esc(label)}" key="${esc(label)}" ${off ? "inert" : ""}>${buttons.join("")}</div>`;
   }
 
   _presets(list) {
@@ -1176,23 +1223,27 @@ class DreoBase extends HTMLElement {
   }
 
   // A row of buttons, one per option.
-  _choice(role, list, prefix) {
+  _choice(role, list, prefix, off) {
     const buttons = list.map((o) => this._button(role, o, this._known(prefix, o), o === this._value(role)));
-    return this._group(this._t(role), buttons, list.length > 5 ? "many" : "even");
+    return this._group(this._t(role), buttons, list.length > 5 ? "many" : "even", off);
   }
 
   // What can be set while the light is on.
   _lightRows() {
     const { effect_list, supported_color_modes } = this._st("light").attributes;
+    // not every effect has a brightness or a speed
+    const effect = this._value("effect");
+    const breath = this._isBreath(effect);
+    const still = String(effect).toLowerCase() === "constant";
     const color = (supported_color_modes || []).some((m) => m.startsWith("rgb") || m === "hs" || m === "xy");
     const white = () =>
       `<button class="white ${this._value("hue") === "white" ? "on" : ""}" data-hue="white" aria-pressed="${this._value("hue") === "white"}"
         aria-label="${esc(this._t("white"))}" title="${esc(this._t("white"))}"></button>`;
     return [
       color ? this._bar("hue", "palette", white()) : "",
-      this._bright != null ? this._bar("bright", "brightness-6") : "",
+      breath || this._bright != null ? this._bar("bright", "brightness-6", "", breath) : "",
       effect_list?.length ? this._choice("effect", effect_list, "e") : "",
-      this._reported("tempo") != null ? this._choice("tempo", this._st("tempo").attributes.options || [], "t") : "",
+      this._reported("tempo") != null ? this._choice("tempo", this._st("tempo").attributes.options || [], "t", still) : "",
     ].join("");
   }
 
@@ -1201,7 +1252,7 @@ class DreoBase extends HTMLElement {
     // does not fold: its controls are there while it is on, off there is nothing to set
     const lit = this._value("light") === "on";
     const open = lit && this._reported("light") === "on";
-    return `<div class="fold"><div class="fold-toggle">${this._title("light", this._lightInfo())}
+    return `<div class="fold" key="light"><div class="fold-toggle">${this._title("light", this._lightInfo())}
         <button class="power ${lit ? "on" : ""} ${this._waiting("light") ? "wait" : ""}" data-switch="light" data-to="${lit ? "off" : "on"}"
           role="switch" aria-checked="${lit}" aria-label="${esc(this._t("light"))}"><ha-icon icon="mdi:lightbulb${lit ? "" : "-outline"}"></ha-icon></button></div>
       ${open ? `<div class="fold-body">${this._lightRows()}</div>` : ""}</div>`;
@@ -1291,8 +1342,8 @@ class DreoBase extends HTMLElement {
       .slide i.on, .slide i.bar { background: var(--primary-color); }
       .slide i.bar { flex: none; }
       /* the track behind a plain bar */
-      .slide:has(.bar), .slide:has(.thumb) { position: relative; isolation: isolate; }
-      .slide:has(.bar)::before, .slide:has(.thumb)::before { content: ""; position: absolute; z-index: -1; inset: 17px 0; border-radius: 5px;
+      .slide:has(.thumb) { position: relative; isolation: isolate; }
+      .slide:has(.thumb)::before { content: ""; position: absolute; z-index: -1; inset: 17px 0; border-radius: 5px;
         background: color-mix(in srgb, var(--primary-text-color) 14%, transparent); }
       .msg { font-size: 13px; color: var(--error-color); }
 
@@ -1337,10 +1388,11 @@ class DreoBase extends HTMLElement {
       .switch.on span { left: 23px; background: var(--text-primary-color); }
       .switch:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; border-radius: 14px; }
       /* the one place with colors of its own: they are what is being chosen */
-      .slide:has(.thumb)::before { background: linear-gradient(to right, hsl(0 100% 50%), hsl(60 100% 50%), hsl(120 100% 50%), hsl(180 100% 50%),
+      .slide[data-slide="hue"]::before { background: linear-gradient(to right, hsl(0 100% 50%), hsl(60 100% 50%), hsl(120 100% 50%), hsl(180 100% 50%),
         hsl(240 100% 50%), hsl(300 100% 50%), hsl(360 100% 50%)); }
       .slide i.thumb { position: absolute; top: 10px; flex: none; width: 24px; height: 24px; margin-left: -12px; box-sizing: border-box; border-radius: 50%;
-        background: hsl(var(--hue) 100% 50%); border: 3px solid var(--primary-text-color); }
+        background: var(--primary-color); border: 3px solid var(--primary-text-color); }
+      .slide[data-slide="hue"] i.thumb { background: hsl(var(--hue) 100% 50%); }
       .slide i.thumb[hidden] { display: none; }
       .white { all: unset; box-sizing: border-box; flex: none; width: 44px; height: 44px; margin: 0 -10px 0 -6px; display: grid; place-items: center; cursor: pointer;
         -webkit-tap-highlight-color: transparent; }
@@ -1458,6 +1510,7 @@ class DreoBase extends HTMLElement {
       .act.sure { color: var(--error-color); font-weight: 600; }
       .act.sure::before { border-color: var(--error-color); }
       .act:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -4px; border-radius: 12px; }
+      [inert] { opacity: .4; }
       .wait { animation: wait 1s ease-in-out infinite alternate; }
       @keyframes wait { to { opacity: .45; } }
 
@@ -2399,7 +2452,8 @@ class DreoHumidifierCard extends DreoBase {
 }
 
 customElements.define("dreo-card", DreoCard);
-customElements.define("dreo-humidifier-card", DreoHumidifierCard);
+// another card uses the same name
+if (!customElements.get("dreo-humidifier-card")) customElements.define("dreo-humidifier-card", DreoHumidifierCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
