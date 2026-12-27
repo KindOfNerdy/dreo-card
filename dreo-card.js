@@ -11,7 +11,7 @@
  * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.2.3";
+const CARD_VERSION = "0.2.4";
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
@@ -2442,10 +2442,10 @@ class DreoHumidifierCard extends DreoBase {
     const can = reset && filter < 100 && this._hass.states[reset]?.state !== "unavailable";
     const rows = [
       filter != null &&
-        `<div class="row"><span>${esc(this._t("filter"))}</span><b>${filter} %${this._reported("filter_on") === "inactive" ? ` · ${esc(this._t("not_in_use"))}` : ""}</b>${
+        `<div class="row"><span>${esc(this._t("filter"))}</span><b>${esc(filter)} %${this._reported("filter_on") === "inactive" ? ` · ${esc(this._t("not_in_use"))}` : ""}</b>${
           can ? `<button class="act ${this._asked ? "sure" : ""}" data-press="reset"><span>${esc(this._t(this._asked ? "sure" : "reset"))}</span></button>` : ""
         }</div>`,
-      used != null && `<div class="row"><span>${esc(this._t("since_cleaning"))}</span><b>${used.toLocaleString(this._hass.language)} ${esc(this._st("used").attributes.unit_of_measurement || "h")}</b></div>`,
+      used != null && `<div class="row"><span>${esc(this._t("since_cleaning"))}</span><b>${esc(used.toLocaleString(this._hass.language))} ${esc(this._st("used").attributes.unit_of_measurement || "h")}</b></div>`,
     ].filter(Boolean);
     return rows.length ? this._fold("care", () => rows.join(""), filter != null ? `${this._t("filter")} ${filter} %` : "") : "";
   }

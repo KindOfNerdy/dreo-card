@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.4
+- Humidifiers: filter life and hours since cleaning are escaped before they are shown, like all other values
+
 ## 0.2.3
 - The cards no longer flicker while you use them
 - Brightness has a handle
