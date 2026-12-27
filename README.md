@@ -31,7 +31,7 @@ In both cards a change shows right away and pulses until it is sent. If the devi
 
 ## Requirements
 
-- Home Assistant with one of the two Dreo integrations: [hass-dreo](https://github.com/JeffSteinbok/hass-dreo) (community) or [hass-dreoverse](https://github.com/dreo-team/hass-dreoverse) (official). The cards notice which one you use and show what it offers. For example, the timer comes with hass-dreo and the speed of the light effects with hass-dreoverse.
+- Home Assistant with one of the two Dreo integrations: [hass-dreo](https://github.com/JeffSteinbok/hass-dreo) (community) or [hass-dreoverse](https://github.com/dreo-team/hass-dreoverse) (official). The cards notice which one you use and show what it offers. For example, the timer comes with hass-dreo.
 - The cards find the device and its entities by themselves, from the end of their unique IDs, so renaming the entities does not break them. With several fans or humidifiers, pick one with `device_id`.
 
 ## Installation
@@ -102,5 +102,7 @@ hide: [head, speed, preset, modes, scales, timer, settings]
 - The fan card does not show where the fan is pointing while it swings, the integrations do not provide that.
 
 ## Support
+
+Something does not work, or your Dreo device has no card yet? [Open an issue](https://github.com/KindOfNerdy/dreo-card/issues/new/choose).
 
 If this saves you time, a ⭐ on GitHub helps others find the cards. And if you like, you can [buy me a coffee on Ko-fi](https://ko-fi.com/kindofnerdy) ☕

@@ -1,0 +1,65 @@
+name: Device request
+description: Your Dreo device has no card yet, or the card misses something it can do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The cards can only show what the integration provides, so the device has to work in Home Assistant first. I don't own every Dreo device, so I'd need you to try the card on yours before it's released.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Shown on the device page in Home Assistant.
+      placeholder: DR-HPF008S, tower fan
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Dreo integration
+      options:
+        - hass-dreo (community)
+        - hass-dreoverse (official)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the integration
+      placeholder: "1.15.0"
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: What should the card show or control?
+      description: What do you use most on this device? A screenshot of the Dreo app helps too.
+    validations:
+      required: true
+  - type: textarea
+    id: entities
+    attributes:
+      label: Entities
+      description: |
+        Turn the device on, open the [template editor](https://my.home-assistant.io/redirect/developer_template/), paste this with one of your device's entities in the first line, and copy the result here. Check it for serial numbers, and change room names in the entity names if you like.
+
+        ```
+        {% set one = 'fan.my_fan' %}
+        {{ device_attr(one, 'model') }}
+        {% for id in device_entities(device_id(one)) | sort %}
+        {{ id }}: {{ states(id) }}
+        {%- for key, value in (states[id].attributes if states[id] else {}).items() if key not in ['friendly_name', 'icon', 'sn'] %}
+          {{ key }}: {{ value }}
+        {%- endfor %}
+        {% endfor %}
+        ```
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: test
+    attributes:
+      label: Testing
+      options:
+        - label: I can try a test version on my device.

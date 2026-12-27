@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problem with hass-dreo (community)?
+    url: https://github.com/JeffSteinbok/hass-dreo/issues
+    about: Login, connection, missing devices or entities belong to the integration. Report them there.
+  - name: Problem with hass-dreoverse (official)?
+    url: https://github.com/dreo-team/hass-dreoverse/issues
+    about: Login, connection, missing devices or entities belong to the integration. Report them there.

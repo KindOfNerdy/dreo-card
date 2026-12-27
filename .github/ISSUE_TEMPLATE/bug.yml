@@ -1,0 +1,48 @@
+name: Bug
+description: A card shows something wrong, or a button does not work
+labels: [bug]
+body:
+  - type: input
+    id: card
+    attributes:
+      label: Card version
+      description: Shown in the Marketplace (or HACS) under Dreo Card.
+      placeholder: "0.2.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Dreo integration
+      options:
+        - hass-dreo (community)
+        - hass-dreoverse (official)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the integration
+      placeholder: "1.15.0"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Shown on the device page in Home Assistant.
+      placeholder: DR-HPF008S
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: If a button does not work, does the same thing work on the device page in Home Assistant?
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: A screenshot of the card helps most.
