@@ -11,7 +11,10 @@
  * the model can do and take colors and fonts only from the Home Assistant theme.
  */
 
-const CARD_VERSION = "0.2.4";
+const CARD_VERSION = "0.2.5";
+
+// The integrations by their domain; hass-dreo moves from the first to the second with 3.0.
+const PLATFORMS = ["dreo", "dreo_community"];
 
 // Role → [domain, unique_id/entity_id endings, first match wins]. hass-dreoverse has
 // one select for the oscillation mode, hass-dreo a switch per axis (swing_h, swing_v).
@@ -418,6 +421,8 @@ const toRgb = (hue) => {
 
 // ---- redrawing ---------------------------------------------------------------
 
+// card-mod puts its own element into the card
+const drop = (el) => el.localName !== "card-mod" && el.remove();
 const alike = (a, b) => a.nodeName === b.nodeName && a.getAttribute?.("key") === b.getAttribute?.("key");
 
 // Makes the content of `box` the same as that of `next` and keeps every element that stays.
@@ -426,7 +431,8 @@ const morph = (box, next) => {
   let old = box.firstChild;
   for (const el of [...next.childNodes]) {
     let hit = old;
-    while (hit && !alike(hit, el)) hit = hit.nextSibling;
+    // text only counts right here: the spaces in front of a button must not skip that button
+    while (hit && !alike(hit, el)) hit = el.nodeType === Node.ELEMENT_NODE ? hit.nextSibling : null;
     if (!hit) {
       box.insertBefore(el, old);
       continue;
@@ -434,7 +440,7 @@ const morph = (box, next) => {
     while (old !== hit) {
       const gone = old;
       old = old.nextSibling;
-      gone.remove();
+      drop(gone);
     }
     old = hit.nextSibling;
     if (hit.nodeType !== Node.ELEMENT_NODE) {
@@ -450,7 +456,7 @@ const morph = (box, next) => {
   while (old) {
     const gone = old;
     old = old.nextSibling;
-    gone.remove();
+    drop(gone);
   }
 };
 
@@ -496,13 +502,19 @@ class DreoBase extends HTMLElement {
     this._sent = {}; // role → { value, before, at, mode }: what went out last
     this._no = 0; // counts the changes, for their order
     this._drag = null; // { role, value, … } while a handle or a bar is being dragged
+    this._pressed = null; // { button, data }: what a button meant when the finger went down
 
     const root = this.shadowRoot;
     root.innerHTML = `<style>${this._css()}</style><div></div>`;
     this._box = root.lastElementChild;
     root.addEventListener("click", (e) => {
-      const data = e.target.closest("button")?.dataset;
-      if (data) this._click(data);
+      const button = e.target.closest("button");
+      if (!button) return;
+      // a report may turn "on" into "off" under the finger: what counts is what was there when it
+      // went down. The keyboard and a screen reader click without it (detail 0).
+      const seen = e.detail && this._pressed?.button === button ? this._pressed.data : button.dataset;
+      this._pressed = null;
+      this._click(seen);
     });
     // A drag on a handle belongs to the card alone: the page must not scroll and
     // a pop-up around the card must not take it as its swipe to close.
@@ -517,7 +529,11 @@ class DreoBase extends HTMLElement {
       },
       { passive: false },
     );
-    root.addEventListener("pointerdown", (e) => this._dragStart(e));
+    root.addEventListener("pointerdown", (e) => {
+      const button = e.target.closest("button");
+      if (e.isPrimary) this._pressed = button && { button, data: { ...button.dataset } };
+      this._dragStart(e);
+    });
     root.addEventListener("pointermove", (e) => this._dragMove(e));
     root.addEventListener("pointerup", (e) => this._dragEnd(e, true));
     root.addEventListener("pointercancel", (e) => this._dragEnd(e, false));
@@ -543,7 +559,7 @@ class DreoBase extends HTMLElement {
     const [look, ...looks] = this.LOOK;
     return {
       schema: [
-        { name: "device_id", selector: { device: { filter: { integration: "dreo" }, entity: { domain: this.TYPE } } } },
+        { name: "device_id", selector: { device: { filter: PLATFORMS.map((integration) => ({ integration })), entity: { domain: this.TYPE } } } },
         { name: "name", selector: { text: {} } },
         { name: "hide", selector: list(this.PARTS, "ed_hide_") },
         { name: look, selector: { select: { mode: "dropdown", options: looks.map((v) => ({ value: v, label: uiText(`ed_${look}_${v}`) })) } } },
@@ -624,7 +640,7 @@ class DreoBase extends HTMLElement {
     this._registry = this._hass.entities;
     try {
       const ids = Object.entries(this._hass.entities || {})
-        .filter(([, r]) => r.platform === "dreo")
+        .filter(([, r]) => PLATFORMS.includes(r.platform))
         .map(([id]) => id);
       if (!ids.length) return;
       const res = await this._hass.callWS({ type: "config/entity_registry/get_entries", entity_ids: ids });
@@ -672,7 +688,7 @@ class DreoBase extends HTMLElement {
     const wanted = this._config.device_id;
     const ids = wanted
       ? [wanted]
-      : [...new Set(Object.values(hass.entities || {}).filter((r) => r.platform === "dreo" && r.device_id).map((r) => r.device_id))];
+      : [...new Set(Object.values(hass.entities || {}).filter((r) => PLATFORMS.includes(r.platform) && r.device_id).map((r) => r.device_id))];
     const { TYPE, ROLES } = this.constructor;
     for (const id of ids) {
       const mine = Object.keys(hass.entities || {}).filter((entity) => hass.entities[entity].device_id === id);
@@ -821,6 +837,8 @@ class DreoBase extends HTMLElement {
   }
 
   _key(e) {
+    // a held key presses a button once, else it would answer its own question; only plus and minus go on
+    if (e.repeat && e.key === "Enter" && e.target.closest?.("button:not([data-step])")) e.preventDefault();
     const role = e.target.closest?.("[data-role]")?.dataset.role || e.target.closest?.("[data-slide]")?.dataset.slide;
     const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 3, PageDown: -3, Home: -Infinity, End: Infinity }[e.key];
     if (!role || !dir || this._drag || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1294,7 +1312,7 @@ class DreoBase extends HTMLElement {
       return prefix ? name.slice(prefix.length + 1) : name;
     };
     return this._fold("settings", () =>
-      list.map((sw) => `<div class="row"><span>${esc(label(sw))}</span>${this._switch(sw[0], label(sw))}</div>`).join(""),
+      list.map((sw) => `<div class="row" key="${esc(sw[0])}"><span>${esc(label(sw))}</span>${this._switch(sw[0], label(sw))}</div>`).join(""),
     );
   }
 

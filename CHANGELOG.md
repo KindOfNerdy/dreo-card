@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+- Ready for hass-dreo 3.0 and its new domain `dreo_community`
+- Fixed: a tap while the device was switching on or off could do the opposite
+- Fixed: holding Enter could confirm the filter reset
+
 ## 0.2.4
 - Humidifiers: filter life and hours since cleaning are escaped before they are shown, like all other values
 
